@@ -1,0 +1,2993 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import operator
+import os
+import random
+import re
+import time
+
+from astrbot.api.event import filter, AstrMessageEvent
+from astrbot.api.star import Context, Star, register
+
+try:  # AstrBot 4.30+ 的插件页面 Web API
+    from astrbot.api.web import error_response, json_response, request
+except Exception:  # pragma: no cover - 老版本没有页面 API
+    error_response = None
+    json_response = None
+    request = None
+
+try:
+    from astrbot.api import logger
+except Exception:
+    import logging
+
+    logger = logging.getLogger("fishlife")
+
+try:
+    llm_tool = filter.llm_tool
+except AttributeError:
+    def llm_tool(**kwargs):
+        return lambda fn: fn
+
+try:
+    on_llm_request = filter.on_llm_request
+except AttributeError:
+    def on_llm_request(*args, **kwargs):
+        return lambda fn: fn
+
+# ── 可调参数 ──
+DAILY_ALLOWANCE = 20      # 每天自动到账
+DELIVERY_MINUTES = 3      # 外卖要等几分钟
+AUTO_PICKUP_MINUTES = 1   # 送到后多久自己去拿
+AUTO_EAT_MINUTES = 1      # 拿到后多久自己开吃
+HUNGER_PER_HOUR = 5       # 每小时掉多少饱腹
+INITIAL_SATIETY = 70      # 初始饱腹度
+
+# 主人是谁：在 AstrBot 的插件配置里填「主人 QQ」（owner_qq），多个用逗号隔开。
+# 留空就没人能给钱；不要把某个人的 QQ 写死进插件里。
+DEFAULT_OWNER_IDS = set()
+
+QUIZ_REWARD = 15          # 每做对一道题奖励
+QUIZ_DAILY_MAX = 10       # 一天最多算几道，防止刷币
+
+STATE_DIR = os.path.join("data", "astrbot_plugin_fishlife")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+
+PLUGIN_NAME = "astrbot_plugin_fishlife"
+PALETTES = {"teal", "amber", "violet", "ocean", "rose", "forest"}
+
+# 具体菜品：(名字, 别名, 价格, 抵饱)
+ITEMS = [
+    ("白米饭", ["米饭"], 2, 25),
+    ("蛋炒饭", ["炒饭"], 18, 38),
+    ("盖浇饭", ["盖饭"], 22, 42),
+    ("牛肉面", ["拉面"], 26, 40),
+    ("阳春面", [], 10, 28),
+    ("饺子", ["水饺"], 20, 38),
+    ("馄饨", [], 14, 30),
+    ("包子", [], 3, 20),
+    ("肉包", [], 5, 24),
+    ("馒头", [], 2, 20),
+    ("油条", [], 3, 16),
+    ("豆浆", [], 3, 12),
+    ("煎饼果子", ["煎饼"], 9, 32),
+    ("手抓饼", [], 10, 30),
+    ("粥", ["白粥"], 6, 22),
+    ("饭团", [], 8, 24),
+    ("寿司", [], 30, 26),
+    ("螺蛳粉", [], 22, 38),
+    ("麻辣烫", [], 32, 40),
+    ("酸辣粉", [], 18, 34),
+    ("便当", ["盒饭"], 25, 44),
+    ("披萨", [], 65, 48),
+    ("汉堡", [], 25, 38),
+    ("三明治", [], 15, 26),
+    ("意大利面", ["意面"], 38, 40),
+    ("烤鱼", [], 68, 44),
+    ("红烧肉", [], 48, 42),
+    ("糖醋排骨", [], 52, 40),
+    ("番茄炒蛋", ["西红柿炒蛋", "西红柿鸡蛋"], 20, 26),
+    ("青椒肉丝", ["尖椒肉丝", "青椒炒肉"], 18, 28),
+    ("鱼香肉丝", [], 20, 28),
+    ("回锅肉", [], 26, 30),
+    ("土豆丝", ["醋溜土豆丝", "炒土豆丝"], 14, 20),
+    ("红烧茄子", [], 18, 22),
+    ("可乐鸡翅", [], 28, 30),
+    ("蒜苔炒肉", ["蒜薹炒肉"], 22, 28),
+    ("干煸豆角", ["干煸四季豆"], 18, 20),
+    ("宫保鸡丁", [], 32, 30),
+    ("麻婆豆腐", [], 22, 26),
+    ("清炒时蔬", ["炒青菜", "青菜"], 16, 16),
+    ("白灼虾", ["虾"], 68, 28),
+    ("火锅", [], 90, 55),
+    ("烧烤", ["烤串"], 50, 40),
+    ("牛排", [], 150, 45),
+    ("日料", [], 120, 45),
+    ("麻辣香锅", [], 55, 48),
+    ("炸鸡", [], 32, 45),
+    ("沙拉", [], 25, 18),
+    ("海带汤", [], 10, 14),
+    ("番茄蛋汤", [], 8, 12),
+    ("紫菜汤", [], 6, 8),
+    ("海鲜粥", [], 32, 30),
+    ("鸡汤", [], 28, 22),
+    ("薯片", [], 8, 10),
+    ("辣条", [], 3, 6),
+    ("薯条", [], 12, 14),
+    ("鸡爪", [], 15, 8),
+    ("鸭脖", [], 22, 10),
+    ("爆米花", [], 12, 8),
+    ("坚果", [], 24, 12),
+    ("饼干", [], 6, 10),
+    ("果冻", [], 4, 5),
+    ("巧克力", [], 18, 8),
+    ("泡面", ["方便面"], 5, 30),
+    ("面包", [], 10, 24),
+    ("蛋糕", [], 22, 18),
+    ("冰淇淋", [], 12, 10),
+    ("蛋挞", [], 6, 12),
+    ("泡芙", [], 8, 10),
+    ("提拉米苏", [], 36, 16),
+    ("甜甜圈", [], 10, 14),
+    ("奶茶", [], 15, 10),
+    ("可乐", [], 3, 5),
+    ("美式咖啡", ["咖啡"], 18, 2),
+    ("拿铁", [], 25, 8),
+    ("热牛奶", ["牛奶"], 6, 10),
+    ("酸奶", [], 8, 10),
+    ("果汁", [], 12, 8),
+    ("柠檬水", [], 6, 4),
+    ("矿泉水", ["水"], 2, 0),
+    ("苹果", [], 5, 8),
+    ("香蕉", [], 4, 10),
+    ("西瓜", [], 12, 12),
+    ("草莓", [], 20, 7),
+    ("葡萄", [], 15, 8),
+    ("圣女果", [], 6, 5),
+    # 小零食
+    ("瓜子", [], 6, 5),
+    ("花生", [], 5, 8),
+    ("话梅", [], 4, 4),
+    ("山楂片", [], 5, 5),
+    ("海苔", [], 8, 3),
+    ("牛肉干", [], 25, 10),
+    ("猪肉脯", [], 20, 9),
+    ("鱿鱼丝", [], 18, 7),
+    ("鱼豆腐", [], 6, 8),
+    ("豆干", [], 5, 8),
+    ("卤蛋", [], 3, 10),
+    ("鸡翅", [], 12, 14),
+    ("鸡米花", [], 15, 16),
+    ("洋葱圈", [], 10, 10),
+    ("蛋卷", [], 8, 8),
+    ("麻花", [], 5, 10),
+    ("沙琪玛", [], 6, 10),
+    ("桃酥", [], 5, 9),
+    ("铜锣烧", [], 10, 14),
+    ("马卡龙", [], 20, 6),
+    ("布丁", [], 8, 7),
+    ("双皮奶", [], 14, 10),
+    ("杨枝甘露", [], 22, 12),
+    ("冰粉", [], 8, 6),
+    ("凉糕", [], 7, 6),
+    ("糖葫芦", ["冰糖葫芦"], 5, 6),
+    ("棉花糖", [], 5, 3),
+    ("棒棒糖", [], 2, 2),
+    ("奶糖", [], 6, 4),
+    ("雪糕", [], 10, 8),
+    ("甜筒", [], 10, 7),
+    ("刨冰", [], 15, 9),
+    # 焗饭、盖饭和锅物：价格按外卖现实价
+    ("芝士焗饭", ["焗饭", "芝士饭"], 32, 45),
+    ("咖喱饭", ["咖喱"], 28, 42),
+    ("卤肉饭", ["卤肉"], 22, 40),
+    ("鸡腿饭", ["大鸡腿饭", "鸡腿"], 26, 44),
+    # 鸡腿、鸡排这些单点的
+    ("炸鸡腿", [], 12, 32),
+    ("烤鸡腿", [], 15, 36),
+    ("卤鸡腿", [], 10, 30),
+    ("手枪腿", [], 22, 45),
+    ("鸡腿堡", ["腿堡"], 20, 38),
+    ("鸡排", [], 18, 32),
+    ("鸡柳", [], 12, 22),
+    ("盐酥鸡", [], 16, 26),
+    ("鸡锁骨", [], 18, 28),
+    ("鸡翅包饭", [], 18, 30),
+    ("鸡块", [], 10, 20),
+    ("炸鸡架", ["鸡架"], 15, 24),
+    ("黄焖鸡米饭", ["黄焖鸡"], 28, 45),
+    ("蛋包饭", [], 26, 40),
+    ("石锅拌饭", ["拌饭"], 28, 42),
+    ("酸菜鱼", [], 58, 45),
+    ("水煮鱼", [], 58, 42),
+    ("烤鸭", [], 68, 45),
+    ("小龙虾", [], 88, 40),
+    ("部队锅", [], 68, 50),
+    ("寿喜锅", [], 88, 50),
+    ("关东煮", [], 15, 18),
+    # 街头小吃：烤红薯、玉米、栗子这些
+    ("烤红薯", ["红薯"], 8, 18),
+    ("蒸红薯", [], 6, 16),
+    ("紫薯", [], 6, 16),
+    ("烤玉米", [], 7, 18),
+    ("煮玉米", [], 5, 16),
+    ("糖炒栗子", ["栗子"], 15, 10),
+    ("烤肠", [], 5, 10),
+    ("茶叶蛋", [], 3, 6),
+    ("烤冷面", [], 12, 28),
+    ("烤面筋", [], 5, 8),
+    ("炸串", [], 15, 20),
+    ("烤梨", [], 8, 12),
+    ("红薯干", [], 8, 8),
+    # 咖啡、甜品和饮料
+    ("贝果", [], 18, 22),
+    ("可颂", ["牛角包"], 15, 18),
+    ("慕斯蛋糕", ["慕斯"], 25, 14),
+    ("奶昔", [], 18, 12),
+    ("生椰拿铁", ["生椰"], 22, 8),
+    ("气泡水", [], 6, 3),
+    ("椰汁", [], 8, 5),
+    ("养乐多", [], 6, 3),
+    # 猫粮：给米吃的，价按现实来（她不至于拿这个当饭）
+    ("猫粮", ["全价猫粮"], 45, 2),
+    ("猫罐头", ["主食罐", "罐头"], 12, 3),
+    ("猫条", [], 4, 1),
+    ("冻干鸡胸", ["冻干"], 25, 2),
+    ("三文鱼冻干", [], 32, 2),
+    ("小鱼干", [], 12, 3),
+    ("猫饼干", [], 12, 2),
+    ("猫草", [], 8, 0),
+    ("化毛膏", [], 35, 0),
+    ("宠物羊奶", ["羊奶"], 18, 5),
+]
+
+
+# 这些是给米（猫）买的，不是小鱼吃的
+CAT_FOOD_NAMES = {
+    "猫粮", "猫罐头", "猫条", "冻干鸡胸", "三文鱼冻干", "小鱼干",
+    "猫饼干", "猫草", "化毛膏", "宠物羊奶",
+}
+CAT_FOOD_ALIASES = {"全价猫粮", "主食罐", "罐头", "冻干", "羊奶"}
+
+
+def is_cat_food(name: str) -> bool:
+    n = name or ""
+    return any(w in n for w in CAT_FOOD_NAMES) or any(w in n for w in CAT_FOOD_ALIASES)
+
+
+# 兜底：没认出来的按关键词归组
+MENU = [
+    (["豆浆", "油条", "包子", "粥", "早餐", "面包"], 5, 25),
+    (["泡面", "方便面", "饭团", "馒头", "煎饼"], 8, 30),
+    (["薯片", "辣条", "零食", "饼干"], 6, 12),
+    (["奶茶", "可乐", "饮料", "果汁"], 9, 10),
+    (["盖饭", "盖浇饭", "牛肉面", "拉面", "炒饭", "便当", "正餐"], 12, 40),
+    (["蛋糕", "甜品", "冰淇淋"], 15, 15),
+    (["炸鸡", "汉堡", "披萨", "烤肉", "烤串"], 22, 50),
+    (["火锅", "大餐", "自助", "日料", "牛排"], 45, 70),
+]
+
+
+# ── 吃东西要花多久 ──
+EAT_DEFAULT_MINUTES = 10   # 没归类的按 10 分钟
+EAT_SPEED_FACTORS = {"slow": 1.6, "medium": 1.3, "normal": 1.0, "fast": 0.55}
+EAT_SPEED_NAMES = {"auto": "自动", "slow": "慢", "medium": "中", "normal": "正常", "fast": "快"}
+EAT_SPEEDS = set(EAT_SPEED_FACTORS) | {"auto"}
+EAT_RULES = [
+    # 大菜、锅物：慢慢吃
+    (("火锅", "烧烤", "烤串", "牛排", "烤鱼", "烤鸭", "小龙虾", "酸菜鱼",
+      "水煮鱼", "部队锅", "寿喜锅", "日料", "自助", "麻辣香锅"), 25),
+    # 正餐：一顿饭的工夫
+    (("饭", "面", "粉", "饺", "馄饨", "便当", "披萨", "汉堡", "炸鸡",
+      "寿司", "三明治", "麻辣烫", "焗", "咖喱", "拌饭", "可乐鸡翅",
+      "鸡腿", "鸡排", "手枪腿", "鸡腿堡"), 15),
+    # 汤粥、关东煮、水果：垫两口
+    (("汤", "粥", "豆浆", "关东煮", "苹果", "香蕉", "西瓜", "草莓", "葡萄", "圣女果"), 5),
+    # 饮料：几口就没了
+    (("奶茶", "可乐", "咖啡", "拿铁", "牛奶", "酸奶", "果汁", "柠檬水",
+      "矿泉水", "奶昔", "椰汁", "养乐多", "气泡水", "水"), 2),
+    # 零食、甜品：随手吃
+    (("薯片", "辣条", "薯条", "鸡爪", "鸭脖", "爆米花", "坚果", "饼干", "果冻",
+      "巧克力", "蛋挞", "泡芙", "提拉米苏", "甜甜圈", "瓜子", "花生", "话梅",
+      "山楂片", "海苔", "牛肉干", "猪肉脯", "鱿鱼丝", "鱼豆腐", "豆干", "卤蛋",
+      "鸡翅", "鸡米花", "洋葱圈", "蛋卷", "麻花", "沙琪玛", "桃酥", "铜锣烧",
+      "马卡龙", "布丁", "双皮奶", "杨枝甘露", "冰粉", "凉糕", "糖葫芦",
+      "棉花糖", "棒棒糖", "奶糖", "雪糕", "甜筒", "刨冰", "贝果", "可颂",
+      "慕斯", "蛋糕", "冰淇淋"), 3),
+]
+
+
+# ── 玩具：她自己玩的 ──
+# 价格、开心加多少、玩几分钟、能玩几次；用光次数要再买。
+# 偏女孩子喜欢的手工、玩偶、桌游和一点运动的。
+JOY_PER_HOUR = 6        # 每小时掉多少开心
+INITIAL_JOY = 55        # 初始开心值
+TOY_ITEMS = [
+    # 手工、DIY
+    {"name": "手账本", "aliases": ["手帐", "日记本", "本子"], "price": 28, "joy": 15, "uses": 120},
+    {"name": "手账胶带", "aliases": ["胶带", "和纸胶带"], "price": 15, "joy": 11, "uses": 60},
+    {"name": "折星星", "aliases": ["星星纸", "折幸运星"], "price": 12, "joy": 10, "uses": 80},
+    {"name": "折纸", "aliases": ["千纸鹤", "彩纸"], "price": 10, "joy": 10, "uses": 80},
+    {"name": "超轻黏土", "aliases": ["黏土", "彩泥", "橡皮泥"], "price": 22, "joy": 14, "uses": 60},
+    {"name": "拼豆", "aliases": ["拼豆豆", "融豆"], "price": 26, "joy": 15, "uses": 40},
+    {"name": "涂色本", "aliases": ["秘密花园", "涂色"], "price": 18, "joy": 12, "uses": 60},
+    {"name": "编织手绳", "aliases": ["手绳", "编绳", "手链"], "price": 16, "joy": 12, "uses": 50},
+    {"name": "奶油胶手机壳", "aliases": ["手机壳", "奶油胶"], "price": 30, "joy": 15, "uses": 30},
+    {"name": "贴纸本", "aliases": ["贴纸", "贴画"], "price": 10, "joy": 9, "uses": 80},
+    # 玩偶、摆弄的
+    {"name": "换装娃娃", "aliases": ["娃娃", "玩偶娃娃", "芭比"], "price": 45, "joy": 16, "uses": 999},
+    {"name": "毛绒小熊", "aliases": ["小熊", "毛绒玩偶", "熊"], "price": 35, "joy": 12, "uses": 999},
+    {"name": "八音盒", "aliases": ["音乐盒", "八音"], "price": 28, "joy": 12, "uses": 100},
+    {"name": "盲盒", "aliases": ["扭蛋", "拆盲盒"], "price": 20, "joy": 14, "uses": 40},
+    {"name": "万花筒", "aliases": ["看万花筒"], "price": 14, "joy": 11, "uses": 100},
+    # 桌游、动脑的
+    {"name": "拼图", "aliases": ["拼图板"], "price": 40, "joy": 16, "uses": 30},
+    {"name": "跳棋", "aliases": ["跳跳棋"], "price": 25, "joy": 14, "uses": 40},
+    {"name": "五子棋", "aliases": ["五连"], "price": 22, "joy": 13, "uses": 40},
+    {"name": "飞行棋", "aliases": ["飞行"], "price": 20, "joy": 13, "uses": 40},
+    {"name": "魔方", "aliases": ["三阶魔方"], "price": 18, "joy": 12, "uses": 200},
+    # 出去动一动
+    {"name": "跳绳", "aliases": ["跳跳绳"], "price": 15, "joy": 10, "uses": 150},
+    {"name": "羽毛球拍", "aliases": ["羽毛球", "球拍"], "price": 50, "joy": 18, "uses": 120},
+    {"name": "飞盘", "aliases": ["扔飞盘"], "price": 24, "joy": 13, "uses": 120},
+    {"name": "轮滑鞋", "aliases": ["旱冰鞋", "滑轮"], "price": 85, "joy": 20, "uses": 100},
+    {"name": "滑板", "aliases": ["滑板车"], "price": 60, "joy": 20, "uses": 50},
+    # 小玩意
+    {"name": "泡泡棒", "aliases": ["吹泡泡", "泡泡水"], "price": 8, "joy": 9, "uses": 40},
+    {"name": "小气球", "aliases": ["气球"], "price": 6, "joy": 8, "uses": 40},
+    {"name": "星星折纸灯", "aliases": ["小夜灯", "星星灯"], "price": 32, "joy": 14, "uses": 200},
+]
+TOY_INDEX = {t["name"]: t for t in TOY_ITEMS}
+
+
+def lookup_toy(name: str):
+    """按名字 / 别名找玩具；找不到返回 None。"""
+    q = (name or "").strip()
+    if not q:
+        return None
+    if q in TOY_INDEX:
+        return TOY_INDEX[q]
+    for t in TOY_ITEMS:
+        if q in t["aliases"]:
+            return t
+    for t in TOY_ITEMS:
+        if q in t["name"]:
+            return t
+    for t in TOY_ITEMS:
+        for a in t["aliases"]:
+            if a in q:
+                return t
+    return None
+
+
+# ── 种花：主人每天浇一次水，浇够天数就开 ──
+FLOWERS = [
+    {"name": "小雏菊", "days": 5, "price": 6, "petal": "#f7f3e3", "core": "#f2b134", "leaf": "#7aab6f"},
+    {"name": "月季", "days": 6, "price": 9, "petal": "#e57b8f", "core": "#c8506a", "leaf": "#4f8a56"},
+    {"name": "向日葵", "days": 6, "price": 8, "petal": "#f2c33c", "core": "#8a5a2b", "leaf": "#5f8f45"},
+    {"name": "绣球", "days": 7, "price": 12, "petal": "#9b8fd1", "core": "#6f62b8", "leaf": "#5b8f60"},
+    {"name": "郁金香", "days": 5, "price": 10, "petal": "#ef8f5f", "core": "#d2693c", "leaf": "#5f9a52"},
+]
+FLOWER_STAGES = ["种子", "发芽", "长叶", "结蕾", "开花"]
+
+
+def lookup_flower(name: str):
+    q = (name or "").strip()
+    for f in FLOWERS:
+        if q and (q == f["name"] or q in f["name"] or f["name"] in q):
+            return f
+    return None
+
+
+# ── 捏脸：主人给她捏的小头像，存几组编号和颜色就行 ──
+AVATAR_DEFAULTS = {
+    "hair": 0,          # 发型
+    "hair_color": "#5b4636",
+    "eyes": 0,          # 眼睛
+    "cheek": 1,         # 腮红开不开
+    "accessory": 0,     # 头饰
+    "mood": 0,          # 表情
+    "cloth": "#7fb7a3",
+    "skin": "#ffe4d3",
+}
+AVATAR_RANGES = {"hair": 3, "eyes": 3, "cheek": 2, "accessory": 3, "mood": 3}
+
+
+# ── 火锅 / 麻辣烫：自己挑食材 ──
+# 价格按一份算，靠近现实；锅底/打包费单独加在 CUSTOM_BASES 里。
+HOTPOT_INGREDIENTS = {
+    # 肉类
+    "肥牛": (18, 12), "肥羊": (16, 12), "牛肉片": (18, 13), "毛肚": (14, 10),
+    "牛百叶": (12, 9), "黄喉": (12, 9), "鸭肠": (10, 8), "鹅肠": (12, 8),
+    "脑花": (10, 8), "酥肉": (12, 10), "午餐肉": (8, 8), "香肠": (6, 7),
+    "腊肠": (8, 7), "培根": (8, 7), "鸡胸肉": (8, 9),
+    # 海鲜、丸子
+    "虾滑": (15, 10), "鱼滑": (12, 9), "虾饺": (8, 6), "鱼丸": (6, 6),
+    "牛肉丸": (8, 7), "撒尿牛丸": (8, 7), "蟹棒": (5, 5), "鱼豆腐": (5, 5),
+    "鹌鹑蛋": (5, 5), "卤蛋": (3, 4), "鸭血": (6, 5), "猪血": (5, 5),
+    # 蔬菜、菌菇
+    "生菜": (4, 5), "菠菜": (4, 5), "娃娃菜": (5, 6), "白菜": (3, 5),
+    "油麦菜": (4, 5), "茼蒿": (6, 5), "香菜": (2, 2), "金针菇": (5, 5),
+    "香菇": (6, 5), "平菇": (5, 4), "杏鲍菇": (6, 5), "木耳": (5, 4),
+    "海带": (4, 3), "藕片": (5, 5), "土豆": (4, 6), "山药": (6, 5),
+    "冬瓜": (4, 4), "南瓜": (4, 4), "番茄": (4, 3), "玉米": (5, 6),
+    "青笋": (4, 4), "贡菜": (6, 4), "豆芽": (3, 3), "西兰花": (6, 5),
+    # 豆制品、主食
+    "豆腐": (4, 5), "豆皮": (5, 5), "腐竹": (6, 5), "千张": (5, 5),
+    "油豆腐": (5, 5), "冻豆腐": (5, 5), "宽粉": (4, 8), "红薯粉": (4, 8),
+    "粉丝": (3, 6), "方便面": (3, 8), "年糕": (5, 7), "油条": (3, 5),
+    "麻花": (4, 5),
+    # 小吃、饮料
+    "红糖糍粑": (8, 6), "冰粉": (6, 4), "酸梅汤": (5, 2), "豆奶": (4, 3),
+}
+
+HOTPOT_ALIASES = {
+    "羊肉": "肥羊", "羊肉卷": "肥羊", "肥羊卷": "肥羊",
+    "牛肉": "牛肉片", "牛肉卷": "牛肉片",
+    "牛肚": "毛肚", "毛肚片": "毛肚", "百叶": "牛百叶",
+    "鸭血旺": "鸭血", "鱼蛋": "鱼丸", "鱼旦": "鱼丸",
+    "牛丸": "牛肉丸", "虾泥": "虾滑",
+    "午餐肉片": "午餐肉", "火腿": "午餐肉", "火腿肠": "香肠",
+    "金针姑": "金针菇", "土豆片": "土豆", "藕": "藕片", "莲藕": "藕片",
+    "粉条": "宽粉", "红薯粉条": "红薯粉", "泡面": "方便面",
+    "公仔面": "方便面", "豆腐皮": "豆皮", "千张皮": "千张",
+    "油麦": "油麦菜", "娃娃": "娃娃菜", "西红柿": "番茄",
+    "糍粑": "红糖糍粑",
+}
+
+CUSTOM_BASES = {
+    "火锅": {
+        "base_price": 30, "base_gain": 10,
+        "default": ["肥牛", "毛肚", "虾滑", "金针菇", "生菜", "宽粉"],
+    },
+    "麻辣烫": {
+        "base_price": 6, "base_gain": 4,
+        "default": ["牛肉丸", "鱼豆腐", "宽粉", "生菜", "金针菇", "豆皮"],
+    },
+}
+
+_ING_SPLIT = re.compile(r"[、,，+＋/／\s]+")
+_ING_QTY = re.compile(r"(?:\d+|[一二两三四五六七八九十]+)(?:份|盘|串|个|片|根|把|盒|袋|只|颗)")
+
+
+def parse_ingredients(text: str):
+    """从「肥牛、毛肚、虾滑」里认出食材；认不出的跳过。"""
+    t = (text or "").strip()
+    if not t:
+        return []
+    found = []
+    for raw in _ING_SPLIT.split(t):
+        seg = _ING_QTY.sub("", raw.strip())
+        if not seg:
+            continue
+        hit = None
+        for name in sorted(HOTPOT_INGREDIENTS, key=len, reverse=True):
+            if name in seg:
+                hit = name
+                break
+        if hit is None:
+            for alias in sorted(HOTPOT_ALIASES, key=len, reverse=True):
+                if alias in seg:
+                    hit = HOTPOT_ALIASES[alias]
+                    break
+        if hit and hit not in found:
+            found.append(hit)
+        if len(found) >= 12:
+            break
+    return found
+
+
+def custom_lookup(base: str, ingredients: str = ""):
+    """火锅/麻辣烫按食材算钱；没写食材就用默认搭配。"""
+    spec = CUSTOM_BASES[base]
+    items = parse_ingredients(ingredients)
+    if not items:
+        items = list(spec["default"])
+    price = spec["base_price"] + sum(HOTPOT_INGREDIENTS[i][0] for i in items)
+    gain = spec["base_gain"] + sum(HOTPOT_INGREDIENTS[i][1] for i in items)
+    return items, int(price), min(70, gain)
+
+
+def custom_name(base: str, items) -> str:
+    return f"{base}（{'、'.join(items)}）"
+
+
+def eat_minutes(name: str) -> int:
+    """一样东西大概要吃多久（分钟）。"""
+    n = name or ""
+    for words, mins in EAT_RULES:
+        if any(w in n for w in words):
+            return mins
+    return EAT_DEFAULT_MINUTES
+
+
+# ── 判题 ──
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub,
+        ast.Mult: operator.mul, ast.Div: operator.truediv,
+        ast.Pow: operator.pow}
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _norm_q(s: str) -> str:
+    t = (s or "").replace("≥", ">=").replace("≤", "<=").replace("≠", "!=")
+    t = t.replace("＞", ">").replace("＜", "<").replace("＝", "=")
+    return re.sub(r"[\s=？?。，,：:]", "", t)
+
+
+def _to_num(s: str):
+    """从「8」「8个」「答案是 8」里抠出数来。"""
+    m = _NUM.search((s or "").replace("－", "-").replace("负", "-"))
+    return float(m.group()) if m else None
+
+
+def _tol(v) -> float:
+    """允许四舍五入的误差：1/3 写 0.33、5/6 写 0.83 都算对。"""
+    return max(0.005, 1e-6 * abs(v))
+
+
+def _fmt(v) -> str:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return str(int(v)) if v.is_integer() else str(round(v, 4))
+
+
+# ── 中文数字 ──
+_CN_DIGIT = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNIT = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+_CN_RUN = re.compile(r"[零〇一二两三四五六七八九十百千万]+")
+_CN_WORDS = [("加上", "+"), ("加", "+"), ("减去", "-"), ("减", "-"),
+             ("乘以", "*"), ("乘", "*"), ("除以", "/"), ("除", "/"),
+             ("的平方", "**2"), ("的立方", "**3"), ("等于", "")]
+
+
+def _cn_int(t: str):
+    """「八」「十二」「二十五」「一百零三」→ 整数；掺了别的字就返回 None。"""
+    if not t or any(ch not in _CN_DIGIT and ch not in _CN_UNIT for ch in t):
+        return None
+    total, section, num = 0, 0, 0
+    for ch in t:
+        if ch in _CN_DIGIT:
+            num = _CN_DIGIT[ch]
+        else:
+            unit = _CN_UNIT[ch]
+            if unit == 10000:
+                section = (section + num) * unit
+                total += section
+                section = 0
+            else:
+                section += (num or 1) * unit
+            num = 0
+    return total + section + num
+
+
+def _cn_ready(e: str) -> str:
+    """把「三加五」变成「3+5」。"""
+    t = e
+    for a, b in _CN_WORDS:
+        t = t.replace(a, b)
+    t = _CN_RUN.sub(lambda m: str(_cn_int(m.group())), t)
+    return t
+
+
+def _calc(expr: str):
+    """只认四则、括号、乘方、分数，别的字符一律不算数。"""
+    e = (expr or "")
+    for a, b in [("×", "*"), ("÷", "/"), ("＋", "+"), ("－", "-"),
+                 ("（", "("), ("）", ")"), ("＝", ""), ("=", ""), ("？", ""), ("?", ""),
+                 ("的平方", "**2"), ("的立方", "**3"), ("²", "**2"), ("³", "**3"), ("^", "**")]:
+        e = e.replace(a, b)
+    e = re.sub(r"(?<=[\d)])\s*[xX]\s*(?=\d)", "*", e)
+    e = e.strip()
+    if not e:
+        return None
+    if not re.fullmatch(r"[\d.\s+\-*/()]+", e.replace("**", "*")):
+        e = _cn_ready(e).strip()
+        for a, b in [("×", "*"), ("÷", "/"), ("＋", "+"), ("－", "-"),
+                     ("（", "("), ("）", ")"), ("=", ""), ("？", ""), ("?", "")]:
+            e = e.replace(a, b)
+        e = re.sub(r"(?<=[\d)])\s*[xX]\s*(?=\d)", "*", e)
+        if not re.fullmatch(r"[\d.\s+\-*/()]+", e.replace("**", "*")):
+            return None
+    try:
+        node = ast.parse(e, mode="eval")
+    except SyntaxError:
+        return None
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+            return -ev(n.operand)
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            if isinstance(n.op, ast.Pow):
+                base, ex = ev(n.left), ev(n.right)
+                if abs(ex) > 100 or abs(base) > 1e6:
+                    raise ValueError("too big")
+                return base ** ex
+            return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        raise ValueError("bad expr")
+
+    try:
+        return ev(node)
+    except Exception:
+        return None
+
+
+_UNIT = re.compile(
+    r"^[+-]?\d+(?:\.\d+)?\s*"
+    r"(?:个|元|块|角|分|度|米|厘米|毫米|克|千克|公斤|斤|岁|只|条|次|人|天|小时|分钟|秒|倍|页|道|题)?$"
+)
+
+
+def _value(s: str):
+    """只在「整句就是个算式」或「数+单位」时才当数字用。
+    带着 x、≠、≥ 这类符号的答案，不许从里面抠个数字出来凑数。"""
+    v = _calc(s)
+    if v is not None:
+        return v
+    t = (s or "").strip().replace("＝", "=")
+    if _UNIT.match(t):
+        m = _NUM.search(t)
+        return float(m.group()) if m else None
+    bare = re.sub(r"[个元块角分度米厘米毫米克千克公斤斤岁只条次人天小时分钟秒倍页道题\s]", "", t)
+    n = _cn_int(bare)
+    return float(n) if n is not None else None
+
+
+def _judge(question: str, answer: str, expected: str = ""):
+    """返回 (对不对, 标准答案)。判不了时对不对是 None。"""
+    exp = (expected or "").strip()
+    if exp:
+        e, a = _norm_q(exp), _norm_q(answer)
+        if e == a:
+            return True, exp
+        # 不是数字题就宽容点：「唐」和「唐朝」都算对
+        if (not any(ch.isdigit() for ch in e + a)) and a and (a in e or e in a):
+            return True, exp
+        ne, na = _value(exp), _value(answer)
+        if ne is not None and na is not None and abs(ne - na) <= _tol(ne):
+            return True, exp
+        return False, exp
+
+    v = _calc(question)
+    if v is None:
+        return None, None
+    g = _value(answer)
+    if g is None:
+        return False, v
+    return abs(g - v) <= _tol(v), v
+
+
+# 连接词、量词、语气词：不参与计价
+FILLER = [
+    "来一份", "来一份儿", "一份儿", "一份", "两个", "一个", "大份", "小份",
+    "还有", "外加", "顺便", "一起", "再", "热的", "热乎", "冰的", "新鲜",
+    "来", "串", "碗", "份", "杯", "个", "点", "要", "吃", "配", "加", "和",
+    "跟", "与", "的", "了", "热", "冰", "冷", "甜", "辣", "咸", "香",
+    "多", "少", "快", "好", "谢谢",
+    # 量词：一斤猫粮、一袋冻干、两罐罐头，都别当成菜再算一遍
+    "斤", "两", "克", "千克", "公斤", "毫升", "升",
+    "袋", "包", "盒", "罐", "瓶", "支", "根", "片", "粒", "把", "勺",
+    "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "半", "几",
+]
+# 拆分「米饭配青椒肉丝」这种一顿里有好几样的说法
+_SPLIT = re.compile(r"[配加和跟与、,+＋/]")
+
+
+def _clean(seg: str) -> str:
+    """去掉连接词、量词，留下真正的菜名。"""
+    s = seg
+    for w in sorted(FILLER, key=len, reverse=True):
+        s = s.replace(w, "")
+    return s.strip()
+
+
+def _scan_verbose(f):
+    """返回 (认出的菜, 没认出来的字)。认过的位置不再认一次。"""
+    words = []
+    for name, aliases, price, gain in ITEMS:
+        for w in [name] + list(aliases):
+            if w:
+                words.append((w, name, price, gain))
+    # 长的先认
+    words.sort(key=lambda x: -len(x[0]))
+    taken = [False] * len(f)
+    found = []
+    for w, name, price, gain in words:
+        start = 0
+        while True:
+            i = f.find(w, start)
+            if i < 0:
+                break
+            if not any(taken[i:i + len(w)]):
+                for k in range(i, i + len(w)):
+                    taken[k] = True
+                found.append((name, price, gain))
+            start = i + len(w)
+    leftover = "".join(c for c, t in zip(f, taken) if not t)
+    return found, leftover
+
+
+def _scan(f):
+    """把一句话里认得出的菜全部拎出来，返回 [(名字, 价格, 抵饱), ...]"""
+    return _scan_verbose(f)[0]
+
+
+def _price_unknown(text: str):
+    """菜单里没有的菜：先按关键词归组，再兜底按一顿正餐算。"""
+    for words, price, gain in MENU:
+        for w in words:
+            if w in text:
+                return price, gain
+    return 15, 35
+
+
+def lookup(food: str):
+    """一份外卖可能有好几样，价格和抵饱都累加。认不出的部分也要收钱。"""
+    f = (food or "").strip()
+    if not f:
+        return 15, 35
+
+    price = gain = 0
+    hit = False
+    for seg in _SPLIT.split(f):
+        if not seg.strip():
+            continue
+        # 先认菜，再清洗剩下的字：免得「包子」被当成「包」剥掉
+        found, leftover = _scan_verbose(seg)
+        for _n, p, g in found:
+            price += p
+            gain += g
+            hit = True
+        rest = _clean(leftover)
+        if len(rest) >= 2 and any("\u4e00" <= c <= "\u9fff" for c in rest):
+            p, g = _price_unknown(rest)
+            price += p
+            gain += g
+            hit = True
+
+    if hit:
+        return price, min(70, gain)
+    return _price_unknown(_clean(f))
+
+
+def _parse_ids(v) -> set:
+    """把配置里的「123, 456」或列表变成集合。"""
+    if isinstance(v, (list, tuple, set)):
+        items = [str(x) for x in v]
+    else:
+        items = re.split(r"[,，\s]+", str(v or ""))
+    return {i.strip() for i in items if i.strip()}
+
+
+# ── 钱只在主人明说时才给 ──
+# 「我给你买」只是答应买东西，不是发钱；钱没到账就是没到账。
+_GIFT_MONEY_WORDS = ("钱", "币", "红包", "零花", "零用", "生活费", "打赏")
+_GIFT_BUY_PATTERNS = (
+    "给你买", "给她买", "给小鱼买", "帮你买",
+    "买给你", "买给她", "买给小鱼", "我买给",
+)
+_GIFT_NOT_NOW = (
+    "要不要", "想不想", "如果", "要是", "等我", "等会", "待会", "一会儿",
+    "回头", "下次", "以后", "改天", "还没", "没发", "先不", "不给你",
+    "借", "欠", "预支", "打算", "准备给", "想给",
+    "不用给", "不想给", "不给", "别给",
+)
+_GIFT_CN_NUM = "零一二两三四五六七八九十百千万"
+_GIFT_VERB_AMOUNT = re.compile(
+    r"(?:给|转|打赏|赏|塞)(?:你|她|小鱼|点)?(?:了|啦|嘞)?\s*"
+    r"(\d+(?:\.\d+)?|[" + _GIFT_CN_NUM + r"]+)\s*(?:块钱|块|元|币|钱)?"
+)
+_GIFT_UNIT_AMOUNT = re.compile(
+    r"(\d+(?:\.\d+)?|[" + _GIFT_CN_NUM + r"]+)\s*(?:块钱|块|元|币|钱|红包)"
+)
+# 「红包 20」「打赏 5」这种金额写在后面的也认。
+_GIFT_TAIL_AMOUNT = re.compile(
+    r"(?:红包|打赏|赏|转|给)(?:你|她|小鱼)?(?:一个|个)?\s*"
+    r"(\d+(?:\.\d+)?|[" + _GIFT_CN_NUM + r"]+)\s*(?:块钱|块|元|币|钱)?"
+)
+
+
+def _message_text(event) -> str:
+    """尽量拿到主人这句话的原文。"""
+    for name in ("message_str",):
+        try:
+            v = getattr(event, name)
+            if v:
+                return str(v)
+        except Exception:
+            pass
+    try:
+        v = getattr(getattr(event, "message_obj", None), "message_str", "")
+        if v:
+            return str(v)
+    except Exception:
+        pass
+    fn = getattr(event, "get_message_str", None)
+    if callable(fn):
+        try:
+            v = fn()
+            if v and not hasattr(v, "__await__"):
+                return str(v)
+        except Exception:
+            pass
+    return ""
+
+
+def _gift_amount(text: str):
+    """从主人的话里抠出金额；没写金额就返回 None。"""
+    for rx in (_GIFT_VERB_AMOUNT, _GIFT_UNIT_AMOUNT, _GIFT_TAIL_AMOUNT):
+        m = rx.search(text)
+        if not m:
+            continue
+        raw = m.group(1)
+        if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+            try:
+                v = int(float(raw))
+            except ValueError:
+                v = 0
+        else:
+            v = _cn_int(raw)
+        if v and 0 < v <= 99999:
+            return v
+    return None
+
+
+# 「给你 3 个包子」里的 3 是包子数，不是钱。
+_AMOUNT_COUNTERS = re.compile(
+    r"(\d+|[" + _GIFT_CN_NUM + r"]+)\s*(?:个|份|杯|碗|只|条|斤|包|瓶|件|张|顿|盒|串|颗|根|把|袋|笼|屉)"
+)
+
+
+def _explicit_gift(text: str):
+    """主人这句话是不是明确说「给你/转你钱」。
+
+    返回 (能不能给, 话里写的金额或 None)。「给你买」「想给你买」都算没给；
+    「给你 3 个包子」这种量词后面跟着东西的，也不算钱。
+    """
+    t = re.sub(r"\s+", "", text or "")
+    if not t:
+        return False, None
+    if any(w in t for w in _GIFT_NOT_NOW):
+        return False, None
+    if any(w in t for w in _GIFT_BUY_PATTERNS):
+        return False, None
+
+    give = any(w in t for w in ("给", "转", "打赏", "赏", "塞", "红包"))
+    money = any(w in t for w in _GIFT_MONEY_WORDS)
+    amount = _gift_amount(t)
+    if not give:
+        return False, None
+    if money:
+        return True, amount
+    if amount is not None:
+        if _AMOUNT_COUNTERS.search(t) and not any(u in t for u in ("块钱", "元", "币")):
+            return False, None
+        return True, amount
+    return False, None
+
+
+def _explicit_pay(text: str) -> bool:
+    """主人这句话里有没有提到工钱/奖励，没提就不许自己加钱。"""
+    t = re.sub(r"\s+", "", text or "")
+    if not t:
+        return False
+    if any(w in t for w in _GIFT_NOT_NOW):
+        return False
+    if any(w in t for w in _GIFT_BUY_PATTERNS):
+        return False
+    return any(w in t for w in (
+        "工钱", "工资", "奖励", "奖金", "赏", "给你", "赚", "辛苦", "干得好", "发钱",
+    ))
+
+
+# 主人这句话是不是在说他请客 / 他付钱。
+# 注意「算你请」「你请」「花你的钱」是让小鱼自己出，归到下面 _FISH_PAY_HINTS，
+# 不能塞进主人请客的词表里，否则方向会反过来。
+_OWNER_PAY_HINTS = (
+    "我请", "我买单", "我付", "我出钱", "我掏", "我给你点", "给你点",
+    "请你吃", "我请你", "请你", "算我请", "记我账", "记账",
+    "这单我", "我结账", "我来付", "我请了",
+)
+_OWNER_REFUND_HINTS = (
+    "算我请", "记我账", "记账", "补请", "我请了", "还是我请", "我买单",
+)
+# 主人明确让小鱼自己掏钱：这几句优先判，命中就不算主人请。
+_FISH_PAY_HINTS = (
+    "你自己点", "你自己买", "你自己付", "你自己请", "你自己花钱",
+    "算你请", "你请客", "你请吧", "你请我", "你付钱", "你付吧",
+    "自己点", "自己买", "自己付", "花你自己", "花你的钱", "用你的钱",
+    "用自己钱", "扣你的", "从你那", "从你的",
+)
+# 只是心里想 / 还没定 / 明说不要：这种别急着扣主人钱包。
+_ORDER_WISH = (
+    "想", "准备", "打算", "要不要", "不如", "下次", "等会", "待会", "回头",
+    "以后", "改天", "明天", "不点", "别点", "不用点", "先不", "不要", "不许",
+    "不给你",
+)
+# 「点份 / 点个 / 来份」这种点单说法；前面有没有「行 / 好 / 嗯」都算。
+_ORDER_VERB = re.compile(
+    r"(?:点|来|弄|整)(?:份|个|碗|杯|串|瓶|只|块|根|盒|袋|笼|屉|杯)"
+)
+
+
+def _owner_wants_to_pay(text: str) -> bool:
+    t = re.sub(r"\s+", "", text or "")
+    if not t:
+        return False
+    # 1) 主人让小鱼自己出钱，最优先。
+    if any(w in t for w in _FISH_PAY_HINTS):
+        return False
+    # 2) 明说「我请 / 我给你点 / 记账」这类，算主人付。
+    if any(w in t for w in _OWNER_PAY_HINTS):
+        return True
+    # 3) 「好想点个…」「下次点…」只是念头，不算请客。
+    if any(w in t for w in _ORDER_WISH):
+        return False
+    # 4) 主人直接点单：「点份早饭」「行行行点份早饭」「嗯，来个汉堡」。
+    return bool(_ORDER_VERB.search(t))
+
+
+async def _sender_id(event):
+    """尽力认出这句话是谁说的；认不出就返回空串。"""
+    fn = getattr(event, "get_sender_id", None)
+    if callable(fn):
+        try:
+            v = fn()
+            if hasattr(v, "__await__"):
+                v = await v
+            if v:
+                return str(v)
+        except Exception:
+            pass
+    for path in (("message_obj", "sender", "user_id"),
+                 ("message_obj", "sender", "uin"),
+                 ("message_obj", "sender", "qq")):
+        obj = event
+        try:
+            for k in path:
+                obj = getattr(obj, k)
+            if obj:
+                return str(obj)
+        except Exception:
+            continue
+    return ""
+
+
+def _load():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        # 读不出来别当空档：先把坏文件另存一份，免得下一次保存把它彻底盖掉。
+        try:
+            broken = STATE_FILE + ".broken-" + time.strftime("%Y%m%d%H%M%S")
+            os.replace(STATE_FILE, broken)
+            logger.warning(f"[fishlife] state.json 读不出来（{exc!r}），已另存为 {broken}")
+        except OSError:
+            pass
+        return None
+
+
+def _save(state):
+    """原子落盘：先写 .tmp 再 rename，写到一半断电也不会留下半截 state.json。"""
+    tmp = STATE_FILE + ".tmp"
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, STATE_FILE)
+    except Exception as exc:
+        logger.warning(f"[fishlife] 存档失败: {exc!r}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
+# 上午还没到饭点，别把中午的正餐提前买回来。
+_MAIN_DISH_WORDS = (
+    "火锅", "烧烤", "烤肉", "烤串", "烤鱼", "烤鸭", "牛排", "小龙虾", "酸菜鱼",
+    "水煮鱼", "部队锅", "寿喜锅", "麻辣烫", "麻辣香锅", "日料", "自助",
+    "饭", "面", "粉", "饺", "馄饨", "便当", "披萨", "汉堡", "炸鸡", "寿司",
+    "三明治", "焗", "咖喱", "拌饭", "鸡排", "鸡腿",
+)
+
+
+def _meal_time_block(food: str, text: str = "") -> str:
+    """现在是上午、要吃的是正餐 → 先别下单，到饭点再说。返回拦下来的理由，放行返回空串。"""
+    name = (food or "").strip()
+    if not name:
+        return ""
+    if "现在" in (text or "") or "马上" in (text or ""):
+        return ""
+    hour = time.localtime().tm_hour
+    if not (5 <= hour <= 10):
+        return ""
+    if not any(w in name for w in _MAIN_DISH_WORDS):
+        return ""
+    return (f"现在是上午 {hour} 点，{name} 是中午吃的，等 11 点以后再点；"
+            f"先把想吃的记着，别这么早下单。")
+
+
+def _safe_color(value, fallback):
+    m = re.fullmatch(r"#[0-9a-fA-F]{6}", str(value or "").strip())
+    return m.group(0).lower() if m else fallback
+
+
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.49")
+class FishLife(Star):
+    def __init__(self, context: Context, config=None):
+        super().__init__(context)
+        self.config = config or {}
+        owners = _parse_ids(self._conf("owner_qq"))
+        self.owner_ids = owners or set(DEFAULT_OWNER_IDS)
+        self.state = _load() or {}
+        self._delivery_tasks = {}
+        try:
+            self._mtime = os.stat(STATE_FILE).st_mtime
+        except OSError:
+            self._mtime = None
+        s = self.state
+        s.setdefault("coins", 0)
+        s.setdefault("satiety", INITIAL_SATIETY)
+        s.setdefault("satiety_at", time.time())
+        s.setdefault("last_allowance", "")
+        s.setdefault("orders", [])
+        s.setdefault("meals", [])
+        s.setdefault("cat_meals", [])
+        s.setdefault("earn", [])
+        s.setdefault("quiz", [])
+        s.setdefault("toys", {})
+        s.setdefault("owner_coins", int(self._conf("owner_coins", 1000) or 0))
+        s.setdefault("ui_palette", "teal")
+        s.setdefault("ui_background", "")
+        s.setdefault("ui_bg_x", 50)
+        s.setdefault("ui_bg_y", 50)
+        s.setdefault("ui_bg_scale", 100)
+        s.setdefault("ui_scheme", "auto")
+        s.setdefault("ui_glass", "normal")
+        s.setdefault("ui_glass_transparency", 42)
+        s.setdefault("eat_speed", "auto")
+        s.setdefault("fish_self", int(s.get("coins", 0) or 0))
+        s.setdefault("fish_from_owner", 0)
+        s.setdefault("ledger", [])
+        # 1.4.16：默认改成自动，按饿不饿和时间自己挑速度。
+        if s.get("speed_auto_version") != 1:
+            s["eat_speed"] = "auto"
+            s["speed_auto_version"] = 1
+        self._ensure_wallet(s)
+        for _o in s.get("orders", []):
+            if not _o.get("done") and float(_o.get("eta", 0)) > time.time():
+                self._schedule_delivery(_o)
+        self._register_web_apis()
+
+    def _conf(self, key, default=None):
+        try:
+            return self.config.get(key, default)
+        except Exception:
+            return default
+
+    # ---------- 外卖自动送达 ----------
+    def _order_key(self, o):
+        return str(o.get("id") or f"{o.get('food', '')}:{o.get('eta', 0)}")
+
+    def _schedule_delivery(self, order):
+        if not order or order.get("done") or order.get("arrived"):
+            return
+        key = self._order_key(order)
+        old = self._delivery_tasks.get(key)
+        if old is not None and not old.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            self._deliver_after(float(order.get("eta", time.time())), key)
+        )
+        self._delivery_tasks[key] = task
+
+        def _done(_t, k=key):
+            self._delivery_tasks.pop(k, None)
+
+        task.add_done_callback(_done)
+
+    async def _deliver_after(self, eta, key):
+        try:
+            await asyncio.sleep(max(0.2, float(eta) - time.time() + 0.3))
+            s = self.state
+            self._tick(s)
+            self._persist_state()
+            logger.info(f"[fishlife] 页面外卖到点，已按时间推进（{key}）")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[fishlife] 自动送达失败: {exc!r}")
+
+    # ---------- 钱包 ----------
+    def _ensure_wallet(self, s):
+        """把余额拆成「她自己赚的」和「主人给的」，并保证加起来等于 coins。"""
+        s.setdefault("owner_coins", int(self._conf("owner_coins", 1000) or 0))
+        s.setdefault("fish_self", int(s.get("coins", 0) or 0))
+        s.setdefault("fish_from_owner", 0)
+        s.setdefault("ui_palette", "teal")
+        s.setdefault("ui_background", "")
+        s.setdefault("ui_bg_x", 50)
+        s.setdefault("ui_bg_y", 50)
+        s.setdefault("ui_bg_scale", 100)
+        s.setdefault("ui_scheme", "auto")
+        s.setdefault("ui_glass", "normal")
+        s.setdefault("ui_glass_transparency", 42)
+        s.setdefault("eat_speed", "auto")
+        s.setdefault("cat_meals", [])
+        s.setdefault("ledger", [])
+        s.setdefault("joy", INITIAL_JOY)
+        s.setdefault("joy_at", time.time())
+        s.setdefault("play", None)
+        s.setdefault("flower", None)
+        s.setdefault("avatar", None)
+        self._ensure_toys(s)
+        coins = max(0, int(s.get("coins", 0) or 0))
+        from_owner = max(0, min(int(s.get("fish_from_owner", 0) or 0), coins))
+        s["coins"] = coins
+        s["fish_from_owner"] = from_owner
+        s["fish_self"] = max(0, coins - from_owner)
+        s["owner_coins"] = max(0, int(s.get("owner_coins", 0) or 0))
+        if not isinstance(s.get("ledger"), list):
+            s["ledger"] = []
+
+    def _ledger(self, s, direction, amount, who, source, note=""):
+        s.setdefault("ledger", [])
+        s["ledger"].append({
+            "at": time.time(),
+            "dir": direction,
+            "amount": int(amount),
+            "who": who,
+            "source": source,
+            "note": str(note or "")[:80],
+        })
+        s["ledger"] = s["ledger"][-300:]
+
+    def _add_fish(self, s, amount, origin="self", note="", who="小鱼"):
+        amount = int(amount)
+        if amount <= 0:
+            return
+        s["coins"] = int(s.get("coins", 0)) + amount
+        if origin == "owner":
+            s["fish_from_owner"] = int(s.get("fish_from_owner", 0)) + amount
+            self._ledger(s, "in", amount, who or "主人", "我给的", note)
+        else:
+            s["fish_self"] = int(s.get("fish_self", 0)) + amount
+            self._ledger(s, "in", amount, "小鱼", "自己赚的", note)
+
+    def _spend_fish(self, s, amount, note=""):
+        """先花她自己赚的，再花主人给的。
+
+        返回 (实际扣掉的数, 两个桶各扣了多少)。退款时按这个拆分原样退回去，
+        免得「算我请」以后她的钱全变成「主人给的」。
+        """
+        amount = max(0, min(int(amount), int(s.get("coins", 0))))
+        if amount <= 0:
+            return 0, {"self": 0, "from_owner": 0}
+        take_self = min(amount, int(s.get("fish_self", 0)))
+        s["fish_self"] = int(s.get("fish_self", 0)) - take_self
+        rest = amount - take_self
+        s["fish_from_owner"] = max(0, int(s.get("fish_from_owner", 0)) - rest)
+        s["coins"] = int(s.get("coins", 0)) - amount
+        self._ledger(s, "out", amount, "小鱼", "小鱼花的", note)
+        return amount, {"self": take_self, "from_owner": rest}
+
+    def _gift(self, s, amount, note=""):
+        amount = int(amount)
+        if amount <= 0:
+            return False, "金额要大于 0。"
+        if int(s.get("owner_coins", 0)) < amount:
+            return False, f"主人钱包只有 {s.get('owner_coins', 0)} 币，不够给 {amount}。"
+        s["owner_coins"] = int(s.get("owner_coins", 0)) - amount
+        self._add_fish(s, amount, "owner", note or "主人给的", who="主人")
+        return True, ""
+
+    def _set_owner_wallet(self, s, amount):
+        amount = max(0, min(999999999, int(amount)))
+        s["owner_coins"] = amount
+        self._ledger(s, "set", amount, "主人", "我自定义的", "设置主人钱包")
+        return amount
+
+    # ---------- 开心和玩具 ----------
+    def _ensure_toys(self, s):
+        """库存统一成 {名字: {"uses": 剩几次, "max": 一共几次}}，兼容旧的整数写法。"""
+        raw = s.get("toys")
+        if not isinstance(raw, dict):
+            raw = {}
+        out = {}
+        for name, v in raw.items():
+            if isinstance(v, dict):
+                uses = max(0, int(v.get("uses", 0) or 0))
+                mx = max(uses, int(v.get("max", uses) or uses))
+            else:
+                try:
+                    uses = max(0, int(v))
+                except (TypeError, ValueError):
+                    uses = 0
+                mx = uses
+            out[str(name)] = {"uses": uses, "max": mx}
+        s["toys"] = out
+
+    def _joy_now(self, s):
+        base = int(s.get("joy", INITIAL_JOY) or 0)
+        since = float(s.get("joy_at", time.time()) or time.time())
+        hours = max(0.0, (time.time() - since) / 3600.0)
+        return max(0, min(100, round(base - hours * JOY_PER_HOUR)))
+
+    def _toy_left(self, s, name):
+        entry = (s.get("toys") or {}).get(name) or {}
+        try:
+            return max(0, int(entry.get("uses", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _start_play(self, s, toy, now=None):
+        """开始玩一样玩具：扣一次次数，开心立刻涨，玩多久她自己说了算。
+
+        返回 (玩了几次后剩多少, 这次涨了多少开心)；玩不了返回 None。
+        """
+        item = TOY_INDEX.get(toy)
+        if not item:
+            return None
+        entry = s.setdefault("toys", {}).setdefault(toy, {"uses": 0, "max": 0})
+        uses = int(entry.get("uses", 0) or 0)
+        if uses <= 0:
+            return None
+        entry["uses"] = uses - 1
+        now = time.time() if now is None else now
+        gain = int(item["joy"])
+        base = self._joy_now(s)
+        s["joy"] = min(100, base + gain)
+        s["joy_at"] = now
+        s["play"] = {"toy": toy, "since": now, "gain": gain}
+        return max(0, uses - 1), max(0, min(100, base + gain) - base)
+
+    def _stop_play(self, s):
+        """不玩了。玩多久是她自己的事，这里只把「正在玩」放掉。"""
+        was = s.get("play")
+        s["play"] = None
+        return (was or {}).get("toy", "")
+
+    def _buy_toy(self, s, toy, payer="fish"):
+        item = TOY_INDEX.get(toy)
+        if not item:
+            return False, "店里没有这样玩具。"
+        price = int(item["price"])
+        if payer == "owner":
+            if int(s.get("owner_coins", 0)) < price:
+                return False, f"主人钱包只有 {s.get('owner_coins', 0)} 币，这样玩具要 {price}。"
+            s["owner_coins"] = int(s.get("owner_coins", 0)) - price
+            self._ledger(s, "out", price, "主人", "主人请的", f"玩具：{toy}")
+        else:
+            if int(s.get("coins", 0)) < price:
+                return False, f"买不起：{toy} 要 {price} 币，你现在只有 {s.get('coins', 0)}。"
+            self._spend_fish(s, price, f"玩具：{toy}")
+        entry = s.setdefault("toys", {}).setdefault(toy, {"uses": 0, "max": 0})
+        add = max(1, int(item["uses"]))
+        entry["uses"] = int(entry.get("uses", 0) or 0) + add
+        entry["max"] = int(entry.get("max", 0) or 0) + add
+        return True, ""
+
+    # ---------- 种花 / 头像 ----------
+    def _flower_now(self, s):
+        """把花的进度算出来：浇了几次、现在什么阶段、今天还能不能浇。"""
+        f = s.get("flower")
+        if not isinstance(f, dict) or not f.get("type"):
+            return None
+        spec = lookup_flower(f.get("type")) or FLOWERS[0]
+        waters = [w for w in (f.get("waters") or []) if isinstance(w, str)]
+        need = max(1, int(spec["days"]))
+        done = min(len(waters), need)
+        stage = min(len(FLOWER_STAGES) - 1,
+                    int(done * (len(FLOWER_STAGES) - 1) / need))
+        if done >= need:
+            stage = len(FLOWER_STAGES) - 1
+        today = _today()
+        return {
+            "type": spec["name"],
+            "price": int(spec.get("price", 0) or 0),
+            "petal": spec["petal"],
+            "core": spec["core"],
+            "leaf": spec["leaf"],
+            "waters": len(waters),
+            "need": need,
+            "stage": stage,
+            "stage_name": FLOWER_STAGES[stage],
+            "watered_today": today in waters,
+            "bloomed": done >= need,
+            "planted_at": float(f.get("planted_at", 0) or 0),
+            "last_water": waters[-1] if waters else "",
+            "days_left": max(0, need - len(waters)),
+        }
+
+    def _plant_flower(self, s, name):
+        """种一盆：花种从她自己兜里买。返回 (种上没有, 说明, 花的规格)。"""
+        spec = lookup_flower(name) or FLOWERS[0]
+        price = int(spec.get("price", 0) or 0)
+        if int(s.get("coins", 0)) < price:
+            return False, f"买不起{spec['name']}的种子：要 {price} 币，兜里只有 {s.get('coins', 0)}。", spec
+        if price:
+            self._spend_fish(s, price, f"花种：{spec['name']}")
+        s["flower"] = {"type": spec["name"], "planted_at": time.time(),
+                       "waters": [], "bloomed_at": 0, "price": price}
+        return True, f"种下了{spec['name']}（种子 {price} 币）。", spec
+
+    def _water_flower(self, s):
+        """浇一次水，一天只算一次。返回 (浇上没有, 说明, 花的状态)。"""
+        info = self._flower_now(s)
+        if not info:
+            return False, "还没种花，先种一盆吧。", None
+        if info["bloomed"]:
+            return False, f"{info['type']}已经开了，不用再浇了。", info
+        if info["watered_today"]:
+            return False, f"今天已经浇过{info['type']}了，明天再来。", info
+        f = s.setdefault("flower", {})
+        waters = f.setdefault("waters", [])
+        waters.append(_today())
+        f["waters"] = waters[-60:]
+        info = self._flower_now(s)
+        if info["bloomed"] and not f.get("bloomed_at"):
+            f["bloomed_at"] = time.time()
+            s["joy"] = min(100, self._joy_now(s) + 12)
+            s["joy_at"] = time.time()
+            return True, f"{info['type']}开了！开心 +12。", info
+        return True, f"浇好了，{info['type']}现在{info['stage_name']}（{info['waters']}/{info['need']}）。", info
+
+    def _avatar_now(self, s):
+        raw = s.get("avatar") if isinstance(s.get("avatar"), dict) else {}
+        av = dict(AVATAR_DEFAULTS)
+        for k, v in raw.items():
+            if k in AVATAR_RANGES:
+                try:
+                    av[k] = max(0, min(AVATAR_RANGES[k] - 1, int(v)))
+                except (TypeError, ValueError):
+                    pass
+            elif k in ("hair_color", "cloth", "skin"):
+                av[k] = _safe_color(v, AVATAR_DEFAULTS[k])
+        return av
+
+    # ---------- 结算 ----------
+    def _satiety_now(self, s):
+        hours = max(0.0, (time.time() - s["satiety_at"]) / 3600.0)
+        return max(0, min(100, round(s["satiety"] - hours * HUNGER_PER_HOUR)))
+
+    def _sync_wallet(self):
+        """玩具店会直接改 state.json 里的币和库存；这边保存前先认一下盘上最新的数。"""
+        try:
+            st = os.stat(STATE_FILE)
+        except OSError:
+            return
+        if getattr(self, "_mtime", None) == st.st_mtime:
+            return
+        data = _load()
+        if not isinstance(data, dict):
+            return
+        self._mtime = st.st_mtime
+        s = self.state
+        for key in (
+            "coins", "toys", "orders", "meals", "cat_meals", "earn", "quiz",
+            "satiety", "satiety_at", "last_allowance",
+            "owner_coins", "fish_self", "fish_from_owner", "ledger", "ui_palette", "ui_background", "ui_bg_x", "ui_bg_y", "ui_bg_scale", "ui_scheme", "ui_glass", "ui_glass_transparency", "eat_speed",
+            "joy", "joy_at", "play",
+        ):
+            if key in data:
+                s[key] = data[key]
+        self._ensure_wallet(s)
+        for o in s.get("orders", []):
+            if not o.get("done"):
+                self._schedule_delivery(o)
+
+    def _persist_state(self) -> bool:
+        ok = _save(self.state)
+        try:
+            self._mtime = os.stat(STATE_FILE).st_mtime
+        except OSError:
+            self._mtime = None
+        return ok
+
+    def _daily_allowance(self):
+        v = self._conf("daily_allowance", DAILY_ALLOWANCE)
+        if v is None:
+            return DAILY_ALLOWANCE
+        try:
+            return max(0, int(v))
+        except (TypeError, ValueError):
+            return DAILY_ALLOWANCE
+
+    def _advance_eating(self, s, now=None):
+        """边吃边加饱腹：按已经吃掉的进度一点点加，吃完再把零头补齐。
+
+        返回这一轮真正吃完的订单。
+        """
+        now = time.time() if now is None else now
+        done = []
+        for o in s.get("orders", []):
+            if o.get("done") or not o.get("eating"):
+                continue
+            start = float(o.get("eat_started") or now)
+            ready = float(o.get("eat_ready") or now)
+            total = max(0, int(o.get("gain", 0)))
+            applied = max(0.0, float(o.get("eat_applied", 0) or 0))
+            span = max(1.0, ready - start)
+            ratio = 1.0 if now >= ready else max(0.0, min(1.0, (now - start) / span))
+            add = int(total * ratio - applied)
+            if add > 0:
+                base = self._satiety_now(s)
+                s["satiety"] = min(100, base + add)
+                s["satiety_at"] = now
+                o["eat_applied"] = applied + add
+
+            if now >= ready:
+                left = int(total - float(o.get("eat_applied", 0) or 0))
+                if left > 0:
+                    base = self._satiety_now(s)
+                    s["satiety"] = min(100, base + left)
+                    s["satiety_at"] = now
+                o["eat_applied"] = total
+                s.setdefault("meals", []).append({
+                    "food": o.get("food", ""),
+                    "price": int(o.get("price", 0)),
+                    "at": now,
+                    "paid_by": o.get("paid_by", "fish"),
+                    "spent": o.get("spent") or {},
+                })
+                s["meals"] = s["meals"][-300:]
+                o["done"] = True
+                done.append(o)
+        if done:
+            s["orders"] = [o for o in s["orders"] if not o.get("done")]
+        return done
+
+    def _refund_one(self, s, rec):
+        """把一条已经付过的单子改成主人付：钱回到原来的桶里，账单也对上。"""
+        price = int(rec.get("price", 0) or 0)
+        if price <= 0:
+            return False, 0, "这单没记价格，补不了。"
+        if int(s.get("owner_coins", 0)) < price:
+            return False, price, f"主人钱包只有 {s.get('owner_coins', 0)} 币，不够补这单的 {price}。"
+        spent = rec.get("spent") if isinstance(rec.get("spent"), dict) else {}
+        back_self = max(0, int(spent.get("self", 0) or 0))
+        back_owner = max(0, int(spent.get("from_owner", 0) or 0))
+        if back_self + back_owner <= 0:      # 旧数据没记拆分：她先花自己的，就按自己的退
+            back_self = price
+        s["owner_coins"] = int(s.get("owner_coins", 0)) - price
+        s["coins"] = int(s.get("coins", 0)) + back_self + back_owner
+        s["fish_self"] = int(s.get("fish_self", 0)) + back_self
+        s["fish_from_owner"] = int(s.get("fish_from_owner", 0)) + back_owner
+        self._refund_ledger(s, price, str(rec.get("food", "") or ""))
+        rec["paid_by"] = "owner"
+        return True, price, ""
+
+    def _refund_ledger(self, s, price: int, food: str):
+        """原来那笔「小鱼花的」改记成主人请的，再补一笔她收到的，收支统计不会虚高。"""
+        replaced = False
+        for x in reversed(s.get("ledger", [])):
+            if not isinstance(x, dict):
+                continue
+            if (x.get("dir") == "out" and x.get("source") == "小鱼花的"
+                    and int(x.get("amount", 0) or 0) == price
+                    and (not food or food in str(x.get("note", "")))):
+                x["who"] = "主人"
+                x["source"] = "主人请的"
+                replaced = True
+                break
+        if not replaced:
+            self._ledger(s, "out", price, "主人", "主人请的", food)
+        self._ledger(s, "in", price, "小鱼", "主人补请", food)
+
+    def _has_recent_fish_paid(self, s, hours: float = 2.0) -> bool:
+        """最近有没有她自己付的单/顿：只有这种才值得「算我请」退款。"""
+        cutoff = time.time() - hours * 3600
+        for o in s.get("orders", []):
+            if o.get("paid_by") == "fish" and float(o.get("at", 0) or 0) >= cutoff:
+                return True
+        for m in s.get("meals", []):
+            if (isinstance(m, dict) and m.get("paid_by") == "fish"
+                    and float(m.get("at", 0) or 0) >= cutoff):
+                return True
+        return False
+
+    def _refund_latest_fish_paid(self, s, food: str = "", order_id: str = ""):
+        """把最近一笔她自己付的外卖/饭改成主人付，返回 (成功, 金额, 提示)。"""
+        for o in reversed(s.get("orders", [])):
+            if o.get("paid_by") != "fish":
+                continue
+            if order_id and str(o.get("id", "")) != str(order_id):
+                continue
+            if food and food not in o.get("food", ""):
+                continue
+            ok, price, why = self._refund_one(s, o)
+            if not ok:
+                return False, price, why
+            return True, price, (f"这单改记成主人请的了，退她 {price} 币，"
+                                 f"主人钱包余额 {s.get('owner_coins', 0)}。")
+        for m in reversed(s.get("meals", [])):
+            if not isinstance(m, dict) or m.get("paid_by") != "fish":
+                continue
+            if food and food not in str(m.get("food", "")):
+                continue
+            ok, price, why = self._refund_one(s, m)
+            if not ok:
+                return False, price, why
+            return True, price, (f"刚才那顿改记成主人请的了，退她 {price} 币，"
+                                 f"主人钱包余额 {s.get('owner_coins', 0)}。")
+        return False, 0, "没找到她自己付的外卖，补不了。"
+
+    def _pick_eat_speed(self, s, food: str) -> str:
+        """按饿不饿、时间和吃的什么，自己挑一个速度。"""
+        sat = self._satiety_now(s)
+        hour = time.localtime().tm_hour
+        if sat < 30:
+            return "fast"          # 饿狠了，先赶紧吃
+        if sat >= 85:
+            return "slow"          # 很饱，慢慢吃
+        if hour >= 23 or hour < 6:
+            return "fast"          # 太晚了，吃完睡
+        if sat < 55:
+            return "medium"        # 有点饿，吃快些
+        if any(w in (food or "") for w in (
+            "火锅", "烧烤", "牛排", "烤鱼", "烤鸭", "小龙虾",
+            "部队锅", "寿喜锅", "日料", "自助",
+        )):
+            return "slow" if sat >= 65 else "medium"
+        return "normal"
+
+    def _start_eating(self, o, now=None):
+        """让一份已经拿到手的外卖开始吃，返回按当前速度算出的分钟数。"""
+        now = time.time() if now is None else now
+        speed = self._pick_eat_speed(self.state, o.get("food", ""))
+        base = eat_minutes(o.get("food", ""))
+        mins = max(1, int(base * EAT_SPEED_FACTORS[speed] + 0.5))
+        o["eating"] = True
+        o["eat_started"] = now
+        o["eat_ready"] = now + mins * 60
+        o["eat_minutes"] = mins
+        o["eat_base_minutes"] = base
+        o["eat_speed"] = speed
+        o["eat_applied"] = 0
+        return mins
+
+    def _tick(self, s):
+        self._sync_wallet()
+        events = []
+        t = _today()
+        self._ensure_wallet(s)
+        allowance = self._daily_allowance()
+        if allowance > 0 and s["last_allowance"] != t:
+            self._add_fish(s, allowance, "self", "每日零花")
+            s["last_allowance"] = t
+            events.append(f"（今天的 {allowance} 币到账了，手上 {s['coins']}）")
+
+        now = time.time()
+        for o in s["orders"]:
+            if o.get("done"):
+                continue
+            if o.get("for_cat"):
+                if not o.get("arrived") and now >= float(o.get("eta", now)):
+                    o["arrived"] = True
+                    o["arrived_at"] = now
+                    o["auto_pick_at"] = now + AUTO_PICKUP_MINUTES * 60
+                    events.append(f"给米买的「{o.get('food')}」到了，她准备去拿")
+                if o.get("arrived") and not o.get("picked") and now >= float(o.get("auto_pick_at", now)):
+                    o["picked"] = True
+                    o["picked_at"] = now
+                    o["auto_feed_at"] = now + AUTO_EAT_MINUTES * 60
+                    events.append(f"她拿到了给米的「{o.get('food')}」")
+                if o.get("picked") and not o.get("done") and now >= float(
+                    o.get("auto_feed_at", now + AUTO_EAT_MINUTES * 60)
+                ):
+                    o["done"] = True
+                    s.setdefault("cat_meals", []).append({
+                        "food": o.get("food", ""),
+                        "price": int(o.get("price", 0)),
+                        "at": now,
+                        "paid_by": o.get("paid_by", "fish"),
+                        "spent": o.get("spent") or {},
+                    })
+                    s["cat_meals"] = s["cat_meals"][-100:]
+                    events.append(f"她把给米的「{o.get('food')}」喂给米了")
+                continue
+            # 送到
+            if not o.get("arrived") and not o.get("eating") and now >= float(o.get("eta", now)):
+                o["arrived"] = True
+                o["arrived_at"] = now
+                o["auto_pick_at"] = now + AUTO_PICKUP_MINUTES * 60
+                events.append(f"「{o['food']}」送到了，她准备去拿")
+            # 自己去拿
+            if o.get("arrived") and not o.get("picked"):
+                if now >= float(o.get("auto_pick_at", now)):
+                    o["picked"] = True
+                    o["picked_at"] = now
+                    o["auto_eat_at"] = now + AUTO_EAT_MINUTES * 60
+                    events.append(f"她自己把「{o['food']}」拿回来了")
+            # 自己开吃
+            if o.get("picked") and not o.get("eating"):
+                if now >= float(o.get("auto_eat_at", now)):
+                    mins = self._start_eating(o, now)
+                    events.append(f"她开始吃「{o['food']}」，约 {mins} 分钟")
+        for o in self._advance_eating(s, now):
+            events.append(f"「{o.get('food')}」吃完了，饱腹 {s['satiety']}/100")
+        s["orders"] = [o for o in s["orders"] if not o.get("done")]
+        return events
+
+    def _mood(self, s):
+        sat = self._satiety_now(s)
+        if sat < 20:
+            return "饿得肚子贴着背", ["（尾巴垂着）", "（没什么力气的样子）"]
+        if sat < 40:
+            return "饿", ["（尾巴耷拉）", "（拍了拍肚子）"]
+        if sat < 60:
+            return "半饱", ["（尾巴慢悠悠摆）", "（叼着根草）"]
+        if sat < 80:
+            return "不饿", ["（尾巴晃了晃）", "（窝着没动）"]
+        if sat < 95:
+            return "饱了", ["（尾巴轻轻摇）", "（懒懒地趴着）"]
+        return "撑得不想动", ["（摊着）", "（尾巴都不想抬）"]
+
+    def _bar(self, s):
+        mood, acts = self._mood(s)
+        return f"{random.choice(acts)}{mood}，身上 {s['coins']} 币"
+
+    def _coins_line(self, s):
+        return random.choice([
+            f"（摸了摸口袋）{s['coins']} 币。",
+            f"身上就 {s['coins']} 币。",
+            f"（数了数）{s['coins']} 币，还能撑几顿。",
+        ])
+
+    def _pending(self, s):
+        return [o for o in s["orders"] if not o.get("done")]
+
+    @staticmethod
+    def _payer_label(o) -> str:
+        return "主人请的" if o.get("paid_by") == "owner" else "你自己买的"
+
+    def _quiz_today(self, s):
+        t = _today()
+        return [q for q in s["quiz"]
+                if time.strftime("%Y-%m-%d", time.localtime(q["at"])) == t]
+
+    # ---------- 工具 ----------
+    @llm_tool(name="life_status")
+    async def t_status(self, event: AstrMessageEvent):
+        """查你现在有多少币、肚子多饱、有没有外卖在路上、是不是正在吃。"""
+        s = self.state
+        self._tick(s)
+        self._persist_state()
+        p = self._pending(s)
+        if p:
+            parts = []
+            now = time.time()
+            for o in p:
+                who = self._payer_label(o)
+                if o.get("for_cat"):
+                    if o.get("picked"):
+                        parts.append(f"给米买的：{o['food']}（已拿到，马上喂米）")
+                    elif o.get("arrived"):
+                        parts.append(f"给米买的：{o['food']}（到了，马上去拿）")
+                    else:
+                        left = max(1, round((o["eta"] - now) / 60))
+                        parts.append(f"给米买的：{o['food']}（约 {left} 分钟到）")
+                elif o.get("eating"):
+                    left = max(1, round((float(o.get("eat_ready", now)) - now) / 60))
+                    parts.append(f"正在吃：{o['food']}（还要约 {left} 分钟）")
+                elif o.get("picked"):
+                    parts.append(f"拿到了：{o['food']}（{who}，准备吃）")
+                elif o.get("arrived"):
+                    parts.append(f"到了：{o['food']}（{who}，马上自己去拿）")
+                else:
+                    left = max(1, round((o["eta"] - now) / 60))
+                    parts.append(f"在路上：{o['food']}（{who}，约 {left} 分钟）")
+            tail = "；外卖：" + "、".join(parts)
+        else:
+            tail = "；外卖：无"
+        extra = ""
+        play = s.get("play")
+        if play:
+            extra = f"；正在玩 {play.get('toy')}"
+        return (
+            f"币 {s['coins']}；饱腹 {self._satiety_now(s)}/100；"
+            f"开心 {self._joy_now(s)}/100{extra}{tail}"
+        )
+
+    @on_llm_request()
+    async def inject_order_hint(self, event=None, req=None):
+        """把外卖的真实进度写进提示词：拿没拿、吃没吃、还要多久。
+
+        这段每次请求都要重写：不能留着上一轮的旧提醒，否则她会以为
+        外卖还在路上，或者反过来以为自己已经吃完了。
+        """
+        if req is None:
+            return
+        try:
+            s = self.state
+            self._tick(s)
+            lines = []
+            now = time.time()
+            # 主人说「算我请的 / 记账」时，直接把她已经付掉的那单改成主人付。
+            if event is not None:
+                try:
+                    text = _message_text(event)
+                    sid = await _sender_id(event)
+                    if (sid in self.owner_ids
+                            and any(w in text for w in _OWNER_REFUND_HINTS)
+                            and self._has_recent_fish_paid(s)):
+                        ok, price, _ = self._refund_latest_fish_paid(s)
+                        if ok:
+                            lines.append(f"刚才那单已经改记成主人请的了，退了她 {price} 币。")
+                except Exception:
+                    pass
+            for o in s.get("orders", []):
+                if o.get("done"):
+                    continue
+                if o.get("for_cat"):
+                    if o.get("picked"):
+                        lines.append(
+                            f"「{o.get('food')}」是给米的，她已经拿到了，马上喂米；别当成她的饭。"
+                        )
+                    elif o.get("arrived"):
+                        lines.append(
+                            f"「{o.get('food')}」是给米的，已经送到，她马上去拿，拿完喂米。"
+                        )
+                    else:
+                        left = max(1, round((float(o.get("eta", now)) - now) / 60))
+                        lines.append(
+                            f"「{o.get('food')}」是给米的，还在路上，约 {left} 分钟后到；别当成她的饭。"
+                        )
+                    continue
+                if o.get("eating"):
+                    left = max(1, round((float(o.get("eat_ready", now)) - now) / 60))
+                    elapsed = max(0, round((now - float(o.get("eat_started", now))) / 60))
+                    lines.append(
+                        f"「{o.get('food')}」正在吃，已经吃了约 {elapsed} 分钟，"
+                        f"还要约 {left} 分钟，饱腹 {self._satiety_now(s)}/100；"
+                        f"没吃完就别说吃完了，也别再调 eat。"
+                    )
+                elif o.get("picked"):
+                    left = max(1, round((float(o.get("auto_eat_at", now)) - now) / 60))
+                    lines.append(
+                        f"「{o.get('food')}」（{self._payer_label(o)}）她已经自己拿回来了，"
+                        f"约 {left} 分钟后自己开吃，不用调 pickup，也别说是主人拿的。"
+                    )
+                elif o.get("arrived"):
+                    left = max(1, round((float(o.get("auto_pick_at", now)) - now) / 60))
+                    lines.append(
+                        f"「{o.get('food')}」（{self._payer_label(o)}）已经送到，"
+                        f"约 {left} 分钟后她自己会去拿，不用调 pickup。"
+                    )
+                else:
+                    left = max(0, round((float(o.get("eta", now)) - now) / 60))
+                    if left <= 0:
+                        lines.append(
+                            f"「{o.get('food')}」马上就到，别再说还要十几分钟，也别现在去拿。"
+                        )
+                    else:
+                        lines.append(
+                            f"「{o.get('food')}」（{self._payer_label(o)}）还在路上，"
+                            f"约 {left} 分钟后送到；没到不能去拿，也别自己编时间。"
+                        )
+
+            play = s.get("play")
+            if play:
+                lines.append(
+                    f"「{play.get('toy')}」正拿在手上玩，开心 {self._joy_now(s)}/100；"
+                    f"想玩多久她自己定，玩够了调 stop_play，别再重复调 play_toy。"
+                )
+
+            fl = self._flower_now(s)
+            if fl and not fl["bloomed"] and not fl["watered_today"]:
+                lines.append(
+                    f"窗台的{fl['type']}今天还没浇水（{fl['waters']}/{fl['need']}），"
+                    f"想浇就自己调 water_flower。"
+                )
+            elif not fl and int(s.get("coins", 0)) >= 6:
+                lines.append("窗台还空着，想种花可以自己买种子种（plant_flower）。")
+
+            # 刚吃完的一顿也要告诉她，不然订单消失后她不知道自己吃过了。
+            if not lines:
+                meals = [m for m in s.get("meals", []) if isinstance(m, dict)]
+                if meals:
+                    last = meals[-1]
+                    age = now - float(last.get("at", 0) or 0)
+                    if 0 <= age <= 600:
+                        lines.append(
+                            f"「{last.get('food', '外卖')}」已经吃完了，"
+                            f"饱腹 {self._satiety_now(s)}/100；别再说自己没吃。"
+                        )
+
+            base = (getattr(req, "system_prompt", "") or "")
+            # 上一轮贴过的提醒先摘掉，不然同一份提示词会被一轮一轮叠起来。
+            for marker in ("【外卖提醒】", "【称呼】"):
+                base = base.split(marker)[0]
+            base = base.rstrip()
+            # 称呼一直挂着，但只留一行；谁付钱这条只在有外卖/刚吃完时贴，
+            # 免得跟外卖无关的聊天里也塞一大段、白占 token。
+            legend = "【称呼】主人=用户，小鱼=你：主人说「你」是叫你，你说「你」是叫主人。"
+            clock = f"【时间】现在 {time.strftime('%H:%M')}（{'上午' if time.localtime().tm_hour < 11 else '下午'}）。"
+            payer_rule = (
+                "主人主动说「我请 / 我给你点 / 点份 / 点个 / 来份」，"
+                "或应下「行，点份…」时，这单算主人请；"
+                "主人说「你自己点 / 花你自己的钱 / 算你请」时，花小鱼自己的钱。"
+            )
+            meal_rule = (
+                "11 点前别把中午的正餐点回来——那时候说「中午吃火锅」只是计划，"
+                "先记着，到饭点再点；点心、饮料、早饭随时可以。"
+            )
+            if lines:
+                req.system_prompt = (
+                    base + "\n\n【外卖提醒】" + clock + legend + payer_rule + meal_rule
+                    + " " + " ".join(lines)
+                ).strip()
+            else:
+                req.system_prompt = (base + "\n\n【外卖提醒】" + clock + legend).strip()
+            # _tick 可能刚好把外卖结算完，这里必须落盘，不能提前 return。
+            self._persist_state()
+        except Exception:
+            pass
+
+    @llm_tool(name="order_food")
+    async def t_order(self, event: AstrMessageEvent, food: str = "", ingredients: str = "", payer: str = ""):
+        """用币点外卖。默认花她自己的钱；主人说「我请客」「我给你点」「我付」时，
+        payer 填 owner，从主人钱包扣，别花她的钱。
+
+        送到后她会自己拿、自己吃；pickup / eat 只用来手动催。
+
+        称呼：主人=用户，小鱼=你。主人主动说「我给你点 / 我请 / 点份 / 点个 / 来份」，
+        或应下「行行行点份」时，payer 填 owner；主人说「你自己点 / 花你自己的钱 / 算你请 /
+        你请」时填 fish。
+
+        点火锅或麻辣烫时，要自己挑食材，填进 ingredients：3-10 样，用「、」隔开。
+        比如「肥牛、毛肚、虾滑、金针菇、生菜、宽粉」，价格按食材算；
+        空的会按默认搭配。可选食材有肥牛、毛肚、黄喉、鸭肠、虾滑、酥肉、
+        牛肉丸、鱼丸、蟹棒、鸭血、鹌鹑蛋、宽粉、方便面、年糕、金针菇、香菇、
+        木耳、藕片、土豆、冬瓜、娃娃菜、生菜、豆皮、腐竹、番茄、玉米……
+
+        如果提示买不起，就把差额说出来跟主人撒娇，别自己降价、别假装点成功。
+
+        上午（11 点前）别点中午的正餐（饭、面、烤肉、火锅这些）：那时候说了「中午吃」
+        只是计划，先记着，到饭点再点；插件会拦住提前下单。
+
+        Args:
+            food(string): 想吃的，比如 炸鸡、牛肉面、麻辣烫、火锅
+            ingredients(string): 火锅/麻辣烫的食材，用「、」隔开
+            payer(string): 谁付钱。主人请客填 owner，她自己买填 fish
+        """
+        s = self.state
+        self._tick(s)
+        name = (food or "").strip()
+        if not name:
+            self._persist_state()
+            return ("要点什么？")
+        for_cat = is_cat_food(name)
+        sid = await _sender_id(event)
+        text = _message_text(event)
+        want_owner = str(payer or "").strip().lower() in ("owner", "主人", "我请", "我付", "请客")
+        if sid in self.owner_ids:
+            # 主人明说「你自己点 / 算你请 / 花你的钱」时，模型就算填了 owner 也不扣主人钱包。
+            if any(w in text for w in _FISH_PAY_HINTS):
+                want_owner = False
+            elif _owner_wants_to_pay(text):
+                want_owner = True
+        if want_owner and sid not in self.owner_ids:
+            self._persist_state()
+            return ("这单得主人请才行，别人请不了。")
+        base = next((b for b in CUSTOM_BASES if b in name), None)
+        picked = []
+        if base and (ingredients or "").strip():
+            picked, price, gain = custom_lookup(base, ingredients)
+            name = custom_name(base, picked)
+        else:
+            price, gain = lookup(name)
+        # 上午不到饭点，中午的正餐别提前买；到点再说。
+        blocked = _meal_time_block(name, text)
+        if blocked:
+            self._persist_state()
+            return blocked
+        if want_owner:
+            if int(s.get("owner_coins", 0)) < price:
+                self._persist_state()
+                return (f"主人钱包只有 {s.get('owner_coins', 0)} 币，这单要 {price}。")
+            s["owner_coins"] = int(s.get("owner_coins", 0)) - price
+            self._ledger(s, "out", price, "主人", "主人请的", name)
+            paid_by = "owner"
+            spent = {"self": 0, "from_owner": 0}
+        else:
+            if s["coins"] < price:
+                self._persist_state()
+                return (f"买不起：{name} 要 {price} 币，你现在只有 {s['coins']}，差 {price - s['coins']} 币。")
+            _paid, spent = self._spend_fish(s, price, name)
+            paid_by = "fish"
+        order = {
+            "id": f"o{time.time_ns()}",
+            "food": name, "price": price, "gain": gain,
+            "at": time.time(),
+            "eta": time.time() + DELIVERY_MINUTES * 60, "done": False,
+            "paid_by": paid_by,
+            "spent": spent,
+            "for_cat": for_cat,
+            "ingredients": picked,
+            "custom_base": base or "",
+        }
+        s["orders"].append(order)
+        self._schedule_delivery(order)
+        self._persist_state()
+        who = "给米的" if for_cat else ("主人请的" if paid_by == "owner" else "你自己买的")
+        balance = s["owner_coins"] if paid_by == "owner" else s["coins"]
+        return (
+            f"已下单：{name}（{who}），{price} 币，余额 {balance}，"
+            f"约 {DELIVERY_MINUTES} 分钟后送达"
+        )
+
+    @llm_tool(name="owner_pay_back")
+    async def t_owner_pay_back(self, event: AstrMessageEvent, food: str = ""):
+        """主人说「这单算我请的」「记账」「补请」时调用：把最近一笔她自己付的外卖
+        改成主人付，从主人钱包把饭钱退给她。
+
+        如果只是下单前说「我给你点」，不要用这个，直接 order_food 的 payer=owner。
+
+        Args:
+            food(string): 哪一单；不填就找最近一笔她自己付的
+        """
+        sid = await _sender_id(event)
+        if sid not in self.owner_ids:
+            return ("补记账得主人点头才行。" if sid else "认不出你是谁，补不了。")
+        s = self.state
+        self._tick(s)
+        ok, price, msg = self._refund_latest_fish_paid(s, food)
+        self._persist_state()
+        return msg
+
+    @llm_tool(name="pickup")
+    async def t_pickup(self, event: AstrMessageEvent):
+        """外卖送到之后，去把外卖拿回来。只有「已送到」的才能拿；拿完再调 eat 吃。
+
+        返回「拿到了」才算真拿到；主人问起时照实说拿没拿到。
+        """
+        s = self.state
+        self._tick(s)
+        for o in s["orders"]:
+            if o.get("arrived") and not o.get("picked") and not o.get("done"):
+                o["picked"] = True
+                o["picked_at"] = time.time()
+                if o.get("for_cat"):
+                    o["auto_feed_at"] = time.time() + AUTO_EAT_MINUTES * 60
+                    self._persist_state()
+                    return f"拿到了给米的：{o['food']}。过一会儿喂米。"
+                o["auto_eat_at"] = time.time() + AUTO_EAT_MINUTES * 60
+                self._persist_state()
+                return f"拿到了：{o['food']}（{self._payer_label(o)}）。过一会儿自己吃。"
+        for o in s["orders"]:
+            if o.get("eating") and not o.get("done"):
+                left = max(1, round((float(o.get("eat_ready", 0)) - time.time()) / 60))
+                self._persist_state()
+                return f"「{o['food']}」正在吃，还要约 {left} 分钟。"
+        for o in s["orders"]:
+            if o.get("picked") and not o.get("done"):
+                if o.get("for_cat"):
+                    return f"已经拿到了给米的：{o['food']}，过一会儿喂米。"
+                return f"已经拿到了：{o['food']}（{self._payer_label(o)}），吃吧（调用 eat）。"
+        p = [o for o in s["orders"] if not o.get("arrived") and not o.get("done")]
+        if p:
+            left = max(1, round((p[0]["eta"] - time.time()) / 60))
+            self._persist_state()
+            return f"还没到，还有大约 {left} 分钟。到了再去拿。"
+        self._persist_state()
+        return "没有在路上的外卖，也没有待拿的。"
+
+    @llm_tool(name="deliver")
+    async def t_deliver(self, event: AstrMessageEvent):
+        """旧名字，等同 pickup：去看看/去拿外卖，不会直接吃掉。拿到后要再调 eat。"""
+        return await self.t_pickup(event)
+
+    @llm_tool(name="eat")
+    async def t_eat(self, event: AstrMessageEvent):
+        """开始吃已经拿到手的外卖。吃是要花时间的：正餐约 15 分钟、大菜 25 分钟、
+        零食 3 分钟、饮料 2 分钟。饱腹会随着吃的过程一点点涨，吃到一半就加一半，
+        吃完才补齐；没吃完不能重复调 eat。
+
+        没拿到的不能吃，先调 pickup。
+        """
+        s = self.state
+        self._sync_wallet()
+        self._ensure_wallet(s)
+        finished = self._advance_eating(s)
+        if finished:
+            o = finished[-1]
+            self._persist_state()
+            return (f"吃完了：{o['food']}（{self._payer_label(o)}），"
+                    f"饱腹 {s['satiety']}/100")
+        self._tick(s)
+        for o in s["orders"]:
+            if o.get("eating") and not o.get("done"):
+                left = max(1, round((float(o.get("eat_ready", 0)) - time.time()) / 60))
+                self._persist_state()
+                return (f"还在吃「{o['food']}」，大约还要 {left} 分钟，"
+                        f"饱腹已经到 {self._satiety_now(s)}/100 了。")
+        for o in s["orders"]:
+            if o.get("for_cat") and o.get("picked") and not o.get("done"):
+                self._persist_state()
+                return "这是给米的，不是给你吃的，过一会儿会喂米。"
+        target = None
+        for o in s["orders"]:
+            if o.get("picked") and not o.get("done") and not o.get("for_cat"):
+                target = o
+                break
+        if target is None:
+            for o in s["orders"]:
+                if o.get("arrived") and not o.get("done") and not o.get("for_cat"):
+                    self._persist_state()
+                    return f"「{o['food']}」送到了，但还没拿。先调 pickup 去拿，再吃。"
+            self._persist_state()
+            return "手上没有拿到的外卖。"
+        now = time.time()
+        mins = self._start_eating(target, now)
+        self._persist_state()
+        return (f"开始吃「{target['food']}」（{self._payer_label(target)}），"
+                f"大约 {mins} 分钟吃完，饱腹会边吃边涨；别急着说吃完了。")
+
+    @llm_tool(name="topup")
+    async def t_topup(self, event: AstrMessageEvent, amount: float = 0, note: str = ""):
+        """主人给你转币。只有主人这句话里明确说「给你 X 币」「转你 X」才能调；
+        他说「给你买」「想要什么」只是答应买，钱没到账，不要调，也不要自己加钱。
+
+        Args:
+            amount(number): 转多少
+            note(string): 备注
+        """
+        sid = await _sender_id(event)
+        if sid not in self.owner_ids:
+            return ("币只能主人给。" if sid else "认不出你是谁，币给不了。")
+        text = _message_text(event)
+        allowed, said = _explicit_gift(text)
+        if not allowed:
+            return ("主人这条消息没说要给你钱，不能自己拨。"
+                    "他说「给你买」也不算发钱；等他说「给你 X 币」「转你 X」再调 topup。")
+        s = self.state
+        self._tick(s)
+        # 主人话里写了金额就按他说的来，别自己改
+        a = int(said) if said else int(max(1, min(99999, amount or 0)))
+        ok, why = self._gift(s, a, note)
+        if not ok:
+            self._persist_state()
+            return why
+        self._persist_state()
+        return (f"到账 {a} 币，余额 {s['coins']}" + (f"，备注：{note}" if note else ""))
+
+    @llm_tool(name="life_report")
+    async def t_report(self, event: AstrMessageEvent):
+        """报账：余额、今天花了多少、吃了什么、饱腹度。"""
+        s = self.state
+        self._tick(s)
+        t = _today()
+        todays = [m for m in s["meals"] if time.strftime("%Y-%m-%d", time.localtime(m["at"])) == t]
+        # 「今天花」只算她自己掏的；主人请客的单独写，不然报账会把别人的钱记在自己头上。
+        own = [m for m in todays if m.get("paid_by", "fish") == "fish"]
+        spent = sum(m["price"] for m in own)
+        treat = sum(m["price"] for m in todays) - spent
+        earned = sum(e["amount"] for e in s["earn"] if time.strftime("%Y-%m-%d", time.localtime(e["at"])) == t)
+        quiz = self._quiz_today(s)
+        qn = len(quiz)
+        pn = len([it for it in quiz if it.get("paid", True)])
+        money_line = f"余额 {s['coins']}；今天赚 {earned}；今天自己花 {spent}（{len(todays)} 顿）"
+        if treat:
+            money_line += f"，主人请了 {treat}"
+        lines = [
+            money_line,
+            ("今天吃了：" + "、".join(
+                f"{m['food']}{m['price']}" + ("（主人请的）" if m.get("paid_by") == "owner" else "")
+                for m in todays)) if todays else "今天还没吃",
+            f"今天批了 {qn} 道，发币 {pn} 道，做题收入 {pn * QUIZ_REWARD}（发币上限 {QUIZ_DAILY_MAX} 道/天）",
+            f"饱腹 {self._satiety_now(s)}/100",
+        ]
+        self._persist_state()
+        return ("\n".join(lines))
+
+    @llm_tool(name="submit_answer")
+    async def t_submit_answer(self, event: AstrMessageEvent, question: str = "",
+                              answer: str = "", expected: str = ""):
+        """把题和你的答案一起交上来，当场判对错。批题不限次，发币一天只发 10 道。
+
+        对错照判，币另算：今天的币发完了，题还是照批，只是这道不发币。
+
+        Args:
+            question(string): 原题，比如 3+5、12×7-9
+            answer(string): 你算出来的答案
+            expected(string): 标准答案，只有主人给了答案才填
+        """
+        s = self.state
+        self._tick(s)
+        q = (question or "").strip()
+        a = (answer or "").strip()
+        if not q or not a:
+            self._persist_state()
+            return "题和答案都要给我，不然判不了。"
+
+        today = self._quiz_today(s)
+        paid = [it for it in today if it.get("paid", True)]
+
+        def log(is_paid: bool):
+            s["quiz"].append({"at": time.time(), "q": q[:60], "a": a[:40], "paid": is_paid})
+            s["quiz"] = s["quiz"][-500:]
+            self._persist_state()
+
+        ok, truth = _judge(q, a, expected)
+        if ok is None:
+            self._persist_state()
+            return ("这题不是算式，我自己算不出来。让主人把标准答案带过来（expected），"
+                    "我照着判；要不换一道能算的。")
+        if not ok:
+            log(False)
+            return f"不对。标准答案是 {_fmt(truth)}，你写的是 {a}。重新算一遍。"
+
+        qkey = _norm_q(q)
+        if any(_norm_q(it.get("q", "")) == qkey and it.get("paid", True) for it in today):
+            log(False)
+            return f"对了，{q} = {_fmt(truth)}。这道今天发过币了，只批不发。"
+        if len(paid) >= QUIZ_DAILY_MAX:
+            log(False)
+            return (f"对了，{q} = {_fmt(truth)}。今天 {QUIZ_DAILY_MAX} 道的币发完了，"
+                    "这道只批不发，明天接着算。")
+
+        self._add_fish(s, QUIZ_REWARD, "self", "做题")
+        log(True)
+        return (f"对了，{q} = {_fmt(truth)}，+{QUIZ_REWARD} 币，余额 {s['coins']}；"
+                f"今天发币 {len(paid) + 1}/{QUIZ_DAILY_MAX} 道")
+
+    @llm_tool(name="earn")
+    async def t_earn(self, event: AstrMessageEvent, amount: float = 0, reason: str = ""):
+        """干活赚币。发过评论、做过事之后调用。
+
+        只有主人这句话里提到工钱/奖励（比如「干得好，给你 20」「赚点币」）才能加；
+        他没提钱，就只是干活，别自己发工钱。
+
+        Args:
+            amount(number): 赚多少
+            reason(string): 为什么赚，比如 发了一条B站评论
+        """
+        sid = await _sender_id(event)
+        if sid not in self.owner_ids:
+            return ("工钱得主人点头才算。" if sid else "认不出你是谁，工钱给不了。")
+        if not _explicit_pay(_message_text(event)):
+            return ("主人这句话没提工钱，这次只算干活，不加币。"
+                    "等他明确说「给你 X 币」「这是工钱」再调 earn。")
+        s = self.state
+        self._tick(s)
+        a = int(max(1, min(100, amount or 0)))
+        self._add_fish(s, a, "self", reason[:40] or "干活")
+        s["earn"].append({"amount": a, "reason": reason[:60], "at": time.time()})
+        s["earn"] = s["earn"][-500:]
+        self._persist_state()
+        return (f"收入 {a} 币（{reason}），余额 {s['coins']}")
+
+    # ---------- 玩具 ----------
+    @llm_tool(name="toy_box")
+    async def t_toy_box(self, event: AstrMessageEvent):
+        """看看自己有哪些玩具、还能玩几次、现在在玩什么、开心多少。"""
+        s = self.state
+        self._tick(s)
+        owned = s.get("toys") or {}
+        lines = [f"开心 {self._joy_now(s)}/100；手上 {s['coins']} 币"]
+        play = s.get("play")
+        if play:
+            lines.append(f"现在手上玩着「{play.get('toy')}」")
+        have = []
+        for item in TOY_ITEMS:
+            entry = owned.get(item["name"]) or {}
+            if not entry:
+                continue
+            uses = int(entry.get("uses", 0) or 0)
+            if uses > 0:
+                have.append(f"{item['name']}（还能玩 {uses} 次，+{item['joy']} 开心）")
+            else:
+                have.append(f"{item['name']}（用完了，{item['price']} 币再买一个）")
+        lines.append("玩具：" + ("、".join(have) if have else "一个都没有，去玩具店买点"))
+        self._persist_state()
+        return "；".join(lines)
+
+    @llm_tool(name="buy_toy")
+    async def t_buy_toy(self, event: AstrMessageEvent, toy: str = "", payer: str = ""):
+        """在玩具店买一样玩具。默认花她自己的钱；主人说「我给你买 / 我请」时 payer 填 owner。
+
+        玩具是给自己玩的，买了以后要 play_toy 才会开始玩。
+
+        Args:
+            toy(string): 玩具名，比如 手账本、拼图、毛绒小熊、跳绳
+            payer(string): 谁付钱。主人买填 owner，她自己买填 fish
+        """
+        s = self.state
+        self._tick(s)
+        item = lookup_toy(toy)
+        if not item:
+            self._persist_state()
+            return ("店里没有「" + str(toy) + "」这样玩具。能买的有：" +
+                    "、".join(i["name"] for i in TOY_ITEMS[:12]) + "……")
+        sid = await _sender_id(event)
+        text = _message_text(event)
+        want_owner = str(payer or "").strip().lower() in ("owner", "主人", "我请", "我付", "请客")
+        if sid in self.owner_ids:
+            if any(w in text for w in _FISH_PAY_HINTS):
+                want_owner = False
+            elif _owner_wants_to_pay(text):
+                want_owner = True
+        if want_owner and sid not in self.owner_ids:
+            self._persist_state()
+            return "这样玩具得主人买才行。"
+        ok, why = self._buy_toy(s, item["name"], "owner" if want_owner else "fish")
+        self._persist_state()
+        if not ok:
+            return why
+        left = s["owner_coins"] if want_owner else s["coins"]
+        who = "主人买的" if want_owner else "你自己买的"
+        return (f"买到了「{item['name']}」（{who}），{item['price']} 币，余额 {left}；"
+                f"玩一次开心 +{item['joy']}，想玩多久自己定。")
+
+    @llm_tool(name="play_toy")
+    async def t_play_toy(self, event: AstrMessageEvent, toy: str = ""):
+        """想玩就玩：拿起一样玩具，开心立刻涨。没有时长限制，想玩多久、玩到什么时候停都她自己说了算。
+
+        想换一样、或者玩腻了就调 stop_play 放下，别一直挂着「正在玩」。
+
+        Args:
+            toy(string): 玩哪样；不填就挑一个还能玩的
+        """
+        s = self.state
+        self._tick(s)
+        item = lookup_toy(toy) if toy else None
+        if toy and not item:
+            self._persist_state()
+            return f"没有「{toy}」这样玩具。"
+        if item and self._toy_left(s, item["name"]) <= 0:
+            self._persist_state()
+            return f"「{item['name']}」用完了，得再买一个（{item['price']} 币）。"
+        if not item:
+            for cand in TOY_ITEMS:
+                if self._toy_left(s, cand["name"]) > 0:
+                    item = cand
+                    break
+        if not item:
+            self._persist_state()
+            return "手上没有能玩的玩具，去玩具店买一个吧。"
+        res = self._start_play(s, item["name"])
+        self._persist_state()
+        if not res:
+            return "这会儿玩不了。"
+        left, gained = res
+        return (f"拿起「{item['name']}」玩上了，开心 +{gained}（现在 {self._joy_now(s)}/100）；"
+                f"玩多久你自己定，不想玩了就 stop_play。还能玩 {left} 次。")
+
+    @llm_tool(name="stop_play")
+    async def t_stop_play(self, event: AstrMessageEvent):
+        """把手上的玩具放下。玩够了自己决定停，不用等谁。"""
+        s = self.state
+        self._tick(s)
+        name = self._stop_play(s)
+        self._persist_state()
+        if not name:
+            return "现在没在玩。"
+        return f"把「{name}」收起来了，开心 {self._joy_now(s)}/100。"
+
+    # ---------- 花 ----------
+    @llm_tool(name="flower_status")
+    async def t_flower_status(self, event: AstrMessageEvent):
+        """看看窗口那盆花：什么花、长到哪一步、今天浇没浇、还差几次开。"""
+        s = self.state
+        self._tick(s)
+        info = self._flower_now(s)
+        self._persist_state()
+        if not info:
+            return ("窗台还没种花。花种不贵，想种就自己去挑一盆："
+                    + "、".join(f"{f['name']}{f['price']} 币" for f in FLOWERS) + "。")
+        if info["bloomed"]:
+            return f"{info['type']}已经开了，很好看；不用再浇了，想换一盆自己再种。"
+        today = "今天浇过了" if info["watered_today"] else "今天还没浇"
+        return (f"{info['type']}现在{info['stage_name']}（{info['waters']}/{info['need']}），"
+                f"{today}；还差 {info['days_left']} 次水就开花。")
+
+    @llm_tool(name="water_flower")
+    async def t_water_flower(self, event: AstrMessageEvent):
+        """给窗台的花浇一次水。她自己想浇就浇，一天只算一次；开花了就不用浇了。"""
+        s = self.state
+        self._tick(s)
+        ok, msg, info = self._water_flower(s)
+        self._persist_state()
+        return msg
+
+    @llm_tool(name="plant_flower")
+    async def t_plant_flower(self, event: AstrMessageEvent, flower: str = ""):
+        """自己买一盆花种上，花种从她自己的币里扣，不用问主人。
+
+        窗台空着、或者想把开了的花换一盆时调用。
+
+        Args:
+            flower(string): 种哪种，比如 小雏菊、月季、向日葵、绣球、郁金香；不填挑最便宜的
+        """
+        s = self.state
+        self._tick(s)
+        spec = lookup_flower(flower) if flower else None
+        if flower and not spec:
+            self._persist_state()
+            return ("没有这种花。能种的有："
+                    + "、".join(f"{f['name']}（{f['price']} 币）" for f in FLOWERS))
+        if not spec:
+            spec = min(FLOWERS, key=lambda f: f["price"])
+        ok, msg, spec = self._plant_flower(s, spec["name"])
+        self._persist_state()
+        if not ok:
+            return msg
+        return (msg + f" 现在{self._flower_now(s)['stage_name']}，"
+                f"记得每天来浇一次水，兜里还有 {s['coins']} 币。")
+
+    # ---------- 可视化页面 ----------
+    def _page_payload(self) -> dict:
+        s = self.state
+        self._tick(s)
+        self._persist_state()
+        now = time.time()
+        ledger = [x for x in s.get("ledger", []) if isinstance(x, dict)]
+        today = _today()
+
+        meals_today = [
+            m for m in s.get("meals", [])
+            if time.strftime("%Y-%m-%d", time.localtime(m.get("at", 0))) == today
+        ]
+        spent_today = sum(
+            int(x.get("amount", 0))
+            for x in ledger
+            if x.get("dir") == "out"
+            and x.get("source") in ("小鱼花的", "主人请的")
+            and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0))) == today
+        )
+        earned_today = sum(
+            int(x.get("amount", 0))
+            for x in ledger
+            if x.get("dir") == "in"
+            and x.get("source") == "自己赚的"
+            and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0))) == today
+        )
+        gifted_today = sum(
+            int(x.get("amount", 0))
+            for x in ledger
+            if x.get("dir") == "in"
+            and x.get("source") == "我给的"
+            and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0))) == today
+        )
+
+        lt = time.localtime()
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        activity = []
+        for i in range(6, -1, -1):
+            start = midnight - i * 86400
+            end = start + 86400
+            activity.append({
+                "label": time.strftime("%m-%d", time.localtime(start)),
+                "spent": sum(
+                    int(x.get("amount", 0))
+                    for x in ledger
+                    if x.get("dir") == "out"
+                    and x.get("source") in ("小鱼花的", "主人请的")
+                    and start <= float(x.get("at", 0)) < end
+                ),
+                "earned": sum(
+                    int(x.get("amount", 0))
+                    for x in ledger
+                    if x.get("dir") == "in"
+                    and x.get("source") in ("自己赚的", "我给的")
+                    and start <= float(x.get("at", 0)) < end
+                ),
+            })
+
+        pending = []
+        for o in s.get("orders", []):
+            if o.get("done"):
+                continue
+            eta = float(o.get("eta", now))
+            placed = float(o.get("at") or (eta - DELIVERY_MINUTES * 60))
+            total = max(1.0, eta - placed)
+            progress = max(0.0, min(1.0, (now - placed) / total))
+            left = max(0, int(round(eta - now)))
+            arrived = bool(o.get("arrived")) or left <= 0
+            picked = bool(o.get("picked"))
+            eating = bool(o.get("eating"))
+            for_cat = bool(o.get("for_cat"))
+            eat_started = float(o.get("eat_started") or now)
+            eat_ready = float(o.get("eat_ready") or now)
+            eat_min = int(o.get("eat_minutes") or eat_minutes(o.get("food", "")))
+            left_min = max(0, round((eta - now) / 60))
+            if for_cat:
+                if picked:
+                    status = "给米的 · 拿到准备喂"
+                elif arrived:
+                    status = "给米的 · 等小鱼拿"
+                elif left <= 0:
+                    status = "给米的 · 马上到"
+                else:
+                    status = "给米的 · 配送中"
+                eating = False
+            elif eating:
+                total_eat = max(1.0, eat_ready - eat_started)
+                progress = max(0.0, min(1.0, (now - eat_started) / total_eat))
+                left = max(0, int(round(eat_ready - now)))
+                left_min = max(0, round(left / 60))
+                status = "正在吃"
+                arrived = True
+                picked = True
+            elif picked:
+                status = "拿到了 · 等吃"
+                progress = 1.0
+                left = 0
+            elif arrived:
+                status = "已送到 · 等小鱼拿"
+                progress = 1.0
+                left = 0
+            elif progress < 0.15:
+                status = "已下单"
+            elif progress < 0.5:
+                status = "商家接单"
+            elif progress < 0.9:
+                status = "配送中"
+            else:
+                status = "快到了"
+            pending.append({
+                "id": o.get("id", ""),
+                "food": o.get("food", ""),
+                "price": int(o.get("price", 0)),
+                "gain": int(o.get("gain", 0)),
+                "paid_by": o.get("paid_by", "fish"),
+                "for_cat": for_cat,
+                "left_min": left_min,
+                "left_seconds": left,
+                "progress": round(progress * 100),
+                "status": status,
+                "arrived": arrived,
+                "picked": picked,
+                "eating": eating,
+                "eat_minutes": eat_min,
+                "eat_started": eat_started if eating else 0,
+                "eat_ready": eat_ready if eating else 0,
+                "ordered_at": placed,
+                "eta": eta,
+            })
+
+        menu = []
+        seen = set()
+        for name, _aliases, price, gain in ITEMS:
+            if name in seen:
+                continue
+            seen.add(name)
+            menu.append({
+                "name": name,
+                "price": int(price),
+                "gain": int(gain),
+                "eat_min": eat_minutes(name),
+                "for_cat": is_cat_food(name),
+            })
+
+        orders_now = [x for x in pending if not x.get("eating")]
+        eating_now = [x for x in pending if x.get("eating")]
+
+        play = s.get("play")
+        playing_now = None
+        if play:
+            playing_now = {
+                "toy": play.get("toy", ""),
+                "since": float(play.get("since", now)),
+                "gain": int(play.get("gain", 0)),
+            }
+
+        owned = s.get("toys") or {}
+        toybox = []
+        for item in TOY_ITEMS:
+            entry = owned.get(item["name"]) or {}
+            uses = int(entry.get("uses", 0) or 0)
+            if not entry:
+                continue
+            toybox.append({
+                "name": item["name"],
+                "uses": uses,
+                "max": int(entry.get("max", uses) or uses),
+                "joy": int(item["joy"]),
+                "price": int(item["price"]),
+            })
+        toy_menu = [
+            {
+                "name": item["name"],
+                "price": int(item["price"]),
+                "joy": int(item["joy"]),
+                "uses": int(item["uses"]),
+                "owned": int((owned.get(item["name"]) or {}).get("uses", 0) or 0),
+            }
+            for item in TOY_ITEMS
+        ]
+
+        return {
+            "coins": int(s.get("coins", 0)),
+            "fish_self": int(s.get("fish_self", 0)),
+            "fish_from_owner": int(s.get("fish_from_owner", 0)),
+            "owner_coins": int(s.get("owner_coins", 0)),
+            "satiety": self._satiety_now(s),
+            "joy": self._joy_now(s),
+            "joy_per_hour": JOY_PER_HOUR,
+            "flower": self._flower_now(s),
+            "avatar": self._avatar_now(s),
+            "playing": playing_now,
+            "toybox": toybox,
+            "toy_menu": toy_menu,
+            "mood": self._mood(s)[0],
+            "orders": orders_now,
+            "eating": eating_now,
+            "palette": s.get("ui_palette", "teal"),
+            "eat_speed": s.get("eat_speed", "auto"),
+            "menu": menu,
+            "ledger": list(reversed(ledger[-60:])),
+            "activity": activity,
+            "today": {
+                "spent": spent_today,
+                "earned": earned_today,
+                "gifted": gifted_today,
+                "meals": len(meals_today),
+                "meals_list": [
+                    {
+                        "food": m.get("food", ""),
+                        "price": int(m.get("price", 0)),
+                        "at": m.get("at", 0),
+                        "paid_by": m.get("paid_by", "fish"),
+                    }
+                    for m in reversed(meals_today[-30:])
+                ],
+            },
+            "config": {
+                "delivery_minutes": DELIVERY_MINUTES,
+                "daily_allowance": self._daily_allowance(),
+                "hunger_per_hour": HUNGER_PER_HOUR,
+            },
+        }
+
+    def _register_web_apis(self) -> None:
+        if request is None or not hasattr(self.context, "register_web_api"):
+            logger.warning(
+                "[fishlife] 当前 AstrBot 没有插件页面 Web API，生活页面将不可用"
+            )
+            return
+        try:
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/overview",
+                self.api_overview,
+                ["GET"],
+                "小鱼生活：概览",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/owner_wallet",
+                self.api_owner_wallet,
+                ["POST"],
+                "小鱼生活：设置主人钱包",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/gift",
+                self.api_gift,
+                ["POST"],
+                "小鱼生活：给小鱼钱",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/order",
+                self.api_order,
+                ["POST"],
+                "小鱼生活：给小鱼点东西",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/deliver",
+                self.api_deliver,
+                ["POST"],
+                "小鱼生活：结算外卖",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/theme",
+                self.api_theme,
+                ["POST"],
+                "小鱼生活：页面配色",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/refund",
+                self.api_refund,
+                ["POST"],
+                "小鱼生活：改主人请（退款）",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/plant_flower",
+                self.api_plant_flower,
+                ["POST"],
+                "小鱼生活：种花",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/water_flower",
+                self.api_water_flower,
+                ["POST"],
+                "小鱼生活：浇水",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/avatar",
+                self.api_avatar,
+                ["GET", "POST"],
+                "小鱼生活：捏脸",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/buy_toy",
+                self.api_buy_toy,
+                ["POST"],
+                "小鱼生活：买玩具",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/play_toy",
+                self.api_play_toy,
+                ["POST"],
+                "小鱼生活：玩玩具",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/stop_play",
+                self.api_stop_play,
+                ["POST"],
+                "小鱼生活：不玩了",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/background",
+                self.api_background,
+                ["GET", "POST"],
+                "小鱼生活：自定义背景",
+            )
+        except Exception as exc:
+            logger.warning(f"[fishlife] 注册生活页面接口失败: {exc!r}")
+
+    async def api_overview(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_owner_wallet(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        try:
+            amount = int(float(payload.get("amount", 0)))
+        except (TypeError, ValueError):
+            return error_response("金额不对。", status_code=400)
+        if amount < 0:
+            return error_response("金额不能是负数。", status_code=400)
+        s = self.state
+        self._tick(s)
+        self._set_owner_wallet(s, amount)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_gift(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        try:
+            amount = int(float(payload.get("amount", 0)))
+        except (TypeError, ValueError):
+            return error_response("金额不对。", status_code=400)
+        if amount <= 0:
+            return error_response("金额要大于 0。", status_code=400)
+        note = str(payload.get("note") or "")[:60]
+        s = self.state
+        self._tick(s)
+        ok, why = self._gift(s, amount, note)
+        if not ok:
+            self._persist_state()
+            return error_response(why, status_code=400)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_order(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        food = str(payload.get("food") or "").strip()
+        if not food:
+            return error_response("要点什么？", status_code=400)
+        for_cat = is_cat_food(food)
+        ing = payload.get("ingredients")
+        if isinstance(ing, (list, tuple)):
+            ing = "、".join(str(x) for x in ing)
+        else:
+            ing = str(ing or "")
+        payer = "fish" if str(payload.get("payer") or "").lower() == "fish" else "owner"
+        base = next((b for b in CUSTOM_BASES if b in food), None)
+        picked = []
+        if base and ing.strip():
+            picked, price, gain = custom_lookup(base, ing)
+            food = custom_name(base, picked)
+        else:
+            price, gain = lookup(food)
+        price = max(1, int(price))
+        s = self.state
+        self._tick(s)
+
+        if payer == "owner":
+            if int(s.get("owner_coins", 0)) < price:
+                self._persist_state()
+                return error_response(
+                    f"主人钱包只有 {s.get('owner_coins', 0)} 币，这单要 {price}。",
+                    status_code=400,
+                )
+            s["owner_coins"] = int(s.get("owner_coins", 0)) - price
+            self._ledger(s, "out", price, "主人", "主人请的", food)
+            spent = {"self": 0, "from_owner": 0}
+        else:
+            if int(s.get("coins", 0)) < price:
+                self._persist_state()
+                return error_response(
+                    f"小鱼只有 {s.get('coins', 0)} 币，这单要 {price}。",
+                    status_code=400,
+                )
+            _paid, spent = self._spend_fish(s, price, food)
+
+        order = {
+            "id": f"o{time.time_ns()}",
+            "food": food,
+            "price": price,
+            "gain": gain,
+            "at": time.time(),
+            "eta": time.time() + DELIVERY_MINUTES * 60,
+            "done": False,
+            "paid_by": payer,
+            "spent": spent,
+            "for_cat": for_cat,
+            "ingredients": picked,
+            "custom_base": base or "",
+        }
+        s.setdefault("orders", []).append(order)
+        self._schedule_delivery(order)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_theme(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        palette = str(payload.get("palette") or "").strip().lower()
+        if palette not in PALETTES:
+            return error_response("没有这个配色。", status_code=400)
+        s = self.state
+        self._tick(s)
+        s["ui_palette"] = palette
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_refund(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        food = str(payload.get("food") or "")
+        order_id = str(payload.get("order_id") or "")
+        s = self.state
+        self._tick(s)
+        ok, _price, msg = self._refund_latest_fish_paid(s, food, order_id)
+        self._persist_state()
+        if not ok:
+            return error_response(msg, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(), "message": msg})
+
+    async def api_background(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        s = self.state
+
+        def _bg_int(key, default):
+            try:
+                return int(s.get(key, default))
+            except (TypeError, ValueError):
+                return default
+
+        if str(request.method).upper() == "GET":
+            return json_response({
+                "ok": True,
+                "image": str(s.get("ui_background", "") or ""),
+                "x": _bg_int("ui_bg_x", 50),
+                "y": _bg_int("ui_bg_y", 50),
+                "scale": _bg_int("ui_bg_scale", 100),
+                "scheme": str(s.get("ui_scheme", "auto") or "auto"),
+                "glass": str(s.get("ui_glass", "normal") or "normal"),
+                "transparency": _bg_int("ui_glass_transparency", 42),
+            })
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        scheme = str(payload.get("scheme") or "").strip().lower()
+        if scheme in ("auto", "light", "dark"):
+            s["ui_scheme"] = scheme
+        glass = str(payload.get("glass") or "").strip().lower()
+        if glass in ("normal", "liquid"):
+            s["ui_glass"] = glass
+        if "transparency" in payload:
+            try:
+                t = int(float(payload.get("transparency")))
+            except (TypeError, ValueError):
+                t = int(s.get("ui_glass_transparency", 42))
+            s["ui_glass_transparency"] = max(0, min(95, t))
+        if payload.get("reset"):
+            s["ui_background"] = ""
+            s["ui_bg_x"] = 50
+            s["ui_bg_y"] = 50
+            s["ui_bg_scale"] = 100
+            self._persist_state()
+            return json_response({
+                "ok": True, "image": "", "x": 50, "y": 50, "scale": 100,
+                "scheme": str(s.get("ui_scheme", "auto") or "auto"),
+                "glass": str(s.get("ui_glass", "normal") or "normal"),
+                "transparency": _bg_int("ui_glass_transparency", 42),
+            })
+
+        image = str(payload.get("image") or "")
+        if image:
+            allowed = (
+                "data:image/png;base64,",
+                "data:image/jpeg;base64,",
+                "data:image/jpg;base64,",
+                "data:image/webp;base64,",
+            )
+            if not image.startswith(allowed):
+                return error_response("请上传 JPG / PNG / WebP 图片。", status_code=400)
+            if len(image) > 3_000_000:
+                return error_response("图片太大了，请换一张小一点的。", status_code=400)
+            s["ui_background"] = image
+
+        def _num(key, default, low, high):
+            try:
+                v = int(float(payload.get(key, s.get(key, default))))
+            except (TypeError, ValueError):
+                v = default
+            return max(low, min(high, v))
+
+        s["ui_bg_x"] = _num("x", 50, 0, 100)
+        s["ui_bg_y"] = _num("y", 50, 0, 100)
+        s["ui_bg_scale"] = _num("scale", 100, 100, 250)
+        self._persist_state()
+        return json_response({
+            "ok": True,
+            "image": str(s.get("ui_background", "") or ""),
+            "x": int(s["ui_bg_x"]),
+            "y": int(s["ui_bg_y"]),
+            "scale": int(s["ui_bg_scale"]),
+            "scheme": str(s.get("ui_scheme", "auto") or "auto"),
+            "glass": str(s.get("ui_glass", "normal") or "normal"),
+            "transparency": _bg_int("ui_glass_transparency", 42),
+        })
+
+    async def api_buy_toy(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        item = lookup_toy(str(payload.get("toy") or ""))
+        if not item:
+            return error_response("店里没有这样玩具。", status_code=400)
+        payer = "owner" if str(payload.get("payer") or "").lower() in ("owner", "主人") else "fish"
+        s = self.state
+        self._tick(s)
+        ok, why = self._buy_toy(s, item["name"], payer)
+        self._persist_state()
+        if not ok:
+            return error_response(why, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(),
+                              "message": f"买到「{item['name']}」了"})
+
+    async def api_play_toy(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        item = lookup_toy(str(payload.get("toy") or ""))
+        if not item:
+            return error_response("店里没有这样玩具。", status_code=400)
+        s = self.state
+        self._tick(s)
+        if self._toy_left(s, item["name"]) <= 0:
+            return error_response(f"「{item['name']}」用完了，得再买一个。", status_code=400)
+        res = self._start_play(s, item["name"])
+        self._persist_state()
+        if not res:
+            return error_response("这会儿玩不了。", status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(),
+                              "message": f"玩起「{item['name']}」来了，开心 +{res[1]}"})
+
+    async def api_stop_play(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        s = self.state
+        self._tick(s)
+        name = self._stop_play(s)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload(),
+                              "message": f"把「{name}」收起来了" if name else "本来就没在玩"})
+
+    async def api_plant_flower(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        spec = lookup_flower(str(payload.get("type") or "")) or FLOWERS[0]
+        s = self.state
+        self._tick(s)
+        ok, msg, spec = self._plant_flower(s, spec["name"])
+        self._persist_state()
+        if not ok:
+            return error_response(msg, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(), "message": msg})
+
+    async def api_water_flower(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        s = self.state
+        self._tick(s)
+        ok, msg, info = self._water_flower(s)
+        self._persist_state()
+        if not ok:
+            return error_response(msg, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(), "message": msg})
+
+    async def api_avatar(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        s = self.state
+        if str(request.method).upper() == "GET":
+            return json_response({"ok": True, "avatar": self._avatar_now(s)})
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        s["avatar"] = self._avatar_now({"avatar": payload})
+        self._persist_state()
+        return json_response({"ok": True, "avatar": self._avatar_now(s),
+                              "state": self._page_payload(), "message": "头像保存好了"})
+
+    async def api_deliver(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        s = self.state
+        self._tick(s)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
+    async def terminate(self) -> None:
+        for task in list(getattr(self, "_delivery_tasks", {}).values()):
+            task.cancel()
+        self._delivery_tasks = {}
+        self._persist_state()
