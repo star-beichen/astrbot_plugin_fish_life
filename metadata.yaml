@@ -4,9 +4,9 @@ desc: |
   给小鱼一套自己的生活。虚拟币、饥饿度、自己点外卖、到点真的吃掉、干活赚钱。
   可视化页面里可以给她点东西、给她钱、设置「我的钱」，账单会记住哪笔是她自己赚的、哪笔是我给的。
 short_desc: 会自己点外卖、自己拿、自己吃的虚拟生活插件
-version: "1.4.49"
+version: "1.4.50"
 author: star-beichen
-repo: https://github.com/star-beichen/astrbot_plugin_fishlife
+repo: https://github.com/star-beichen/astrbot_plugin_fish_life
 astrbot_version: ">=4.0.0"
 support_platforms:
   - "*"

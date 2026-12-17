@@ -1,3 +1,10 @@
+## v1.4.50（过审：日志、存档目录、提示词缓存）
+
+- 改：日志只用 `from astrbot.api import logger`，去掉了内置 `logging` 的回退分支
+- 改：存档改到 `data/plugin_data/astrbot_plugin_fishlife/`；旧路径 `data/astrbot_plugin_fishlife/state.json` 首次启动时自动搬过来，币和账单不丢
+- 改：时间、倒计时、本轮外卖这些每轮都在变的内容，改成用 `extra_user_content_parts` + `mark_as_temp()` 挂临时内容，不再改写 `system_prompt`，提示词前缀稳定、缓存能命中
+- 说明：称呼 / 谁付钱 / 饭点规则这些固定说明仍然每轮附在用户消息后面，行为跟 1.4.49 一致
+
 ## v1.4.49（中午的饭别在早上点）
 
 - 修：上午 11 点前她不会把中午的正餐（饭、面、烤肉、火锅、烧烤这些）提前买回来；说了「中午吃」只算计划，到点再点

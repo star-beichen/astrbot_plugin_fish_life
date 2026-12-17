@@ -9,6 +9,7 @@ import random
 import re
 import time
 
+from astrbot.api import logger
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 
@@ -19,12 +20,10 @@ except Exception:  # pragma: no cover - 老版本没有页面 API
     json_response = None
     request = None
 
-try:
-    from astrbot.api import logger
-except Exception:
-    import logging
-
-    logger = logging.getLogger("fishlife")
+try:  # 公开的文本内容部件，用来挂临时提醒
+    from astrbot.api.agents import TextPart
+except Exception:  # pragma: no cover - 没有就不再挂动态提醒
+    TextPart = None
 
 try:
     llm_tool = filter.llm_tool
@@ -53,8 +52,10 @@ DEFAULT_OWNER_IDS = set()
 QUIZ_REWARD = 15          # 每做对一道题奖励
 QUIZ_DAILY_MAX = 10       # 一天最多算几道，防止刷币
 
-STATE_DIR = os.path.join("data", "astrbot_plugin_fishlife")
+STATE_DIR = os.path.join("data", "plugin_data", "astrbot_plugin_fishlife")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
+# 1.4.49 及以前把存档放在 data/astrbot_plugin_fishlife/，这里只用于一次性搬家。
+LEGACY_STATE_FILE = os.path.join("data", "astrbot_plugin_fishlife", "state.json")
 
 PLUGIN_NAME = "astrbot_plugin_fishlife"
 PALETTES = {"teal", "amber", "violet", "ocean", "rose", "forest"}
@@ -962,7 +963,23 @@ async def _sender_id(event):
     return ""
 
 
+def _migrate_legacy_state():
+    """把旧路径 data/astrbot_plugin_fishlife/state.json 搬进 plugin_data 下。
+
+    只在目标不存在、旧文件存在时搬一次；旧文件不在就什么都不做。
+    """
+    try:
+        if os.path.exists(STATE_FILE) or not os.path.exists(LEGACY_STATE_FILE):
+            return
+        os.makedirs(STATE_DIR, exist_ok=True)
+        os.replace(LEGACY_STATE_FILE, STATE_FILE)
+        logger.info(f"[fishlife] 旧存档已迁移到 {STATE_FILE}")
+    except OSError as exc:
+        logger.warning(f"[fishlife] 旧存档迁移失败: {exc!r}")
+
+
 def _load():
+    _migrate_legacy_state()
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -978,6 +995,24 @@ def _load():
         except OSError:
             pass
         return None
+
+
+def _push_temp_note(req, text):
+    """把一段动态提醒作为临时内容部件挂到这次请求上。
+
+    用 extra_user_content_parts + mark_as_temp()：只在本次请求生效，
+    不写回 system_prompt，提示词前缀保持稳定，缓存才有命中率。
+    """
+    if TextPart is None or not text:
+        return
+    try:
+        parts = getattr(req, "extra_user_content_parts", None)
+        if parts is None:
+            parts = []
+            setattr(req, "extra_user_content_parts", parts)
+        parts.append(TextPart(text=text).mark_as_temp())
+    except Exception:
+        pass
 
 
 def _save(state):
@@ -1035,7 +1070,7 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.49")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.50")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -1821,11 +1856,6 @@ class FishLife(Star):
                             f"饱腹 {self._satiety_now(s)}/100；别再说自己没吃。"
                         )
 
-            base = (getattr(req, "system_prompt", "") or "")
-            # 上一轮贴过的提醒先摘掉，不然同一份提示词会被一轮一轮叠起来。
-            for marker in ("【外卖提醒】", "【称呼】"):
-                base = base.split(marker)[0]
-            base = base.rstrip()
             # 称呼一直挂着，但只留一行；谁付钱这条只在有外卖/刚吃完时贴，
             # 免得跟外卖无关的聊天里也塞一大段、白占 token。
             legend = "【称呼】主人=用户，小鱼=你：主人说「你」是叫你，你说「你」是叫主人。"
@@ -1839,13 +1869,12 @@ class FishLife(Star):
                 "11 点前别把中午的正餐点回来——那时候说「中午吃火锅」只是计划，"
                 "先记着，到饭点再点；点心、饮料、早饭随时可以。"
             )
+            notes = "【外卖提醒】" + clock + legend + payer_rule + meal_rule
             if lines:
-                req.system_prompt = (
-                    base + "\n\n【外卖提醒】" + clock + legend + payer_rule + meal_rule
-                    + " " + " ".join(lines)
-                ).strip()
-            else:
-                req.system_prompt = (base + "\n\n【外卖提醒】" + clock + legend).strip()
+                notes += " " + " ".join(lines)
+            # 动态内容（时间、倒计时、本轮订单）作为临时内容部件挂在请求上，
+            # 不写 system_prompt：改 system_prompt 每轮都变，会把提示词缓存打散。
+            _push_temp_note(req, notes)
             # _tick 可能刚好把外卖结算完，这里必须落盘，不能提前 return。
             self._persist_state()
         except Exception:
