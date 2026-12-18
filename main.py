@@ -1516,7 +1516,7 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.76")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.77")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
