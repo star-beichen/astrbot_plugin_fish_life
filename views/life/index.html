@@ -1410,7 +1410,7 @@ body {
     /* 分页 */
     .tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-columns: repeat(4, 1fr);
       gap: 4px;
       margin: 12px 0 14px;
       padding: 4px;
@@ -1438,6 +1438,61 @@ body {
       color: var(--ink);
       background: var(--surface);
       box-shadow: var(--shadow-sm);
+    }
+    .cat-tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 2px 0 8px;
+      scrollbar-width: none;
+    }
+    .cat-tabs::-webkit-scrollbar { display: none; }
+    .cat-tab {
+      flex: none;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .cat-tab.is-active {
+      color: var(--accent);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      font-weight: 600;
+    }
+    .weather-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 10px;
+      padding: 8px 12px;
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .weather-bar strong { color: var(--ink); font-size: 13.5px; }
+    .festival-bar {
+      margin: 0 0 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius);
+      background: var(--gold-soft, #f7ecd6);
+      color: var(--gold, #a5761f);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .shop-group__title {
+      margin: 12px 0 6px;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
     }
     .flower__art {
       display: flex;
@@ -1494,6 +1549,7 @@ body {
           <div class="hero__actions">
             <button id="setWalletBtn" class="btn btn--ghost" type="button">设置我的钱</button>
             <button id="giftBtn" class="btn btn--primary" type="button">给点钱</button>
+            <button id="todayBoughtBtn" class="btn btn--ghost btn--sm" type="button">今天买了什么</button>
             <button id="themeBtn" class="btn btn--ghost btn--sm" type="button">配色</button>
           </div>
           <div class="hero__actions hero__actions--sub">
@@ -1504,6 +1560,8 @@ body {
       </header>
 
       <div id="banner" class="banner" hidden></div>
+      <div id="weatherBar" class="weather-bar"></div>
+      <div id="festivalBar" class="festival-bar" hidden></div>
 
       <nav class="tabs" role="tablist" aria-label="页面">
         <button class="tab is-active" type="button" role="tab" data-tab="food" aria-selected="true">
@@ -1514,6 +1572,9 @@ body {
         </button>
         <button class="tab" type="button" role="tab" data-tab="flower" aria-selected="false">
           <span aria-hidden="true">🌱</span>花
+        </button>
+        <button class="tab" type="button" role="tab" data-tab="home" aria-selected="false">
+          <span aria-hidden="true">🛋️</span>家
         </button>
       </nav>
 
@@ -1639,6 +1700,10 @@ body {
             <button type="button" data-payer="owner" class="is-active">我请客</button>
             <button type="button" data-payer="fish">花她的钱</button>
           </div>
+          <div class="payer" id="rawGroup" role="group" aria-label="做好的还是生的">
+            <button type="button" data-raw="cooked" class="is-active">做好的</button>
+            <button type="button" data-raw="raw">生的自己煮</button>
+          </div>
         </header>
 
         <label class="search">
@@ -1677,6 +1742,51 @@ body {
             <div id="flowerChoices" class="menu__grid"></div>
             <p class="empty-text">一天只能浇一次；开了花就不用再浇。</p>
           </article>
+        </section>
+      </div>
+
+      <div id="pageHome" hidden>
+        <section class="grid">
+          <article class="panel">
+            <header class="panel__head">
+              <h2>舒服值</h2>
+              <span>添了家具会涨，放着不管会掉</span>
+            </header>
+            <div class="day__main">
+              <div class="ring" id="comfortRing">
+                <div class="ring__inner">
+                  <strong id="comfortValue">0</strong>
+                  <small>舒服</small>
+                </div>
+              </div>
+              <div class="day__nums">
+                <div><span>家具</span><b id="comfortCount">0</b></div>
+                <div><span>舒服加成</span><b id="comfortBonus">0</b></div>
+              </div>
+            </div>
+            <p class="hunger-hint" id="comfortHint">舒服值来自屋里的家具：用久了会坏，坏了就掉；添新的能补回来。</p>
+          </article>
+
+          <article class="panel">
+            <header class="panel__head">
+              <h2>她的家具</h2>
+              <span>放哪儿、怎么摆，她自己定</span>
+            </header>
+            <div class="cat-tabs" id="roomCats" role="tablist" aria-label="她的家具分类"></div>
+            <div id="roomList" class="menu__grid"></div>
+            <p id="roomEmpty" class="empty-text" hidden>还没有家具，下面挑一件。</p>
+          </article>
+        </section>
+
+        <section class="panel">
+          <header class="panel__head panel__head--wrap">
+            <div>
+              <h2>家具店</h2>
+              <span id="furnitureHint">用她自己的币买；买完怎么摆是她自己的事</span>
+            </div>
+          </header>
+          <div class="cat-tabs" id="furnitureCats" role="tablist" aria-label="家具分类"></div>
+          <div id="furnitureList" class="menu__grid"></div>
         </section>
       </div>
 
@@ -1757,6 +1867,25 @@ body {
       </footer>
     </div>
 
+    <dialog id="boughtDialog" class="dialog">
+      <form method="dialog">
+        <header class="dialog__head">
+          <div>
+            <p class="eyebrow">TODAY</p>
+            <h2>今天买了什么</h2>
+          </div>
+          <button class="icon-btn" type="button" data-close="boughtDialog" aria-label="关闭">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </button>
+        </header>
+        <p class="dialog__lead">只记今天买的玩具、花和家具（吃了什么在左边那个里）。</p>
+        <div id="boughtDialogList" class="meal-list"></div>
+        <footer class="dialog__foot">
+          <button class="btn btn--ghost" type="button" data-close="boughtDialog">关闭</button>
+        </footer>
+      </form>
+    </dialog>
+
     <dialog id="mealDialog" class="dialog">
       <form method="dialog">
         <header class="dialog__head">
@@ -1768,7 +1897,7 @@ body {
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
           </button>
         </header>
-        <p class="dialog__lead">每天 0 点自动清空，只记小鱼吃的；给米的猫粮不算。</p>
+        <p class="dialog__lead">今天吃的东西都在这里：她自己买的、主人买的都算；还在路上的也列出来。</p>
         <div id="mealDialogList" class="meal-list"></div>
         <footer class="dialog__foot">
           <button class="btn btn--ghost" type="button" data-close="mealDialog">关闭</button>
@@ -1967,7 +2096,10 @@ const state = {
   loading: true,
   error: "",
   payer: "owner",
+  raw: false,
   tab: "food",
+  roomCat: "客厅",
+  furnitureCat: "客厅",
   menuQuery: "",
   menuLimit: 24,
   ledgerLimit: 20,
@@ -1988,9 +2120,23 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   banner: $("banner"),
+  festivalBar: $("festivalBar"),
+  weatherBar: $("weatherBar"),
   pageFood: $("pageFood"),
   pagePlay: $("pagePlay"),
   pageFlower: $("pageFlower"),
+  pageHome: $("pageHome"),
+  comfortRing: $("comfortRing"),
+  comfortValue: $("comfortValue"),
+  comfortCount: $("comfortCount"),
+  comfortBonus: $("comfortBonus"),
+  comfortHint: $("comfortHint"),
+  roomList: $("roomList"),
+  roomCats: $("roomCats"),
+  furnitureCats: $("furnitureCats"),
+  roomEmpty: $("roomEmpty"),
+  furnitureList: $("furnitureList"),
+  furnitureHint: $("furnitureHint"),
   tabButtons: Array.from(document.querySelectorAll(".tab[data-tab]")),
   joyRing: $("joyRing"),
   joyValue: $("joyValue"),
@@ -2051,6 +2197,9 @@ const els = {
   bgTransparencyVal: $("bgTransparencyVal"),
   mealDialog: $("mealDialog"),
   mealDialogList: $("mealDialogList"),
+  boughtDialog: $("boughtDialog"),
+  boughtDialogList: $("boughtDialogList"),
+  todayBoughtBtn: $("todayBoughtBtn"),
   activity: $("activity"),
   ordersPanel: $("ordersPanel"),
   orderList: $("orderList"),
@@ -2061,6 +2210,7 @@ const els = {
   menuMore: $("menuMore"),
   menuHint: $("menuHint"),
   payerGroup: $("payerGroup"),
+  rawGroup: $("rawGroup"),
   ledgerList: $("ledgerList"),
   ledgerMore: $("ledgerMore"),
   hungerHint: $("hungerHint"),
@@ -2462,7 +2612,10 @@ function render() {
   renderToyBox(d);
   renderToyShop(d);
   renderFlower(d);
+  renderHome(d);
   renderLedger(d);
+  renderWeather(d);
+  renderFestival(d);
   renderBanner(d);
   if (els.orderDialog?.open && state.detailKey) renderOrderDetail();
   els.footStatus.textContent = "10 秒自动刷新 · 外卖送到要她去拿，吃也要花时间";
@@ -2507,22 +2660,58 @@ function renderToday(d) {
 
 function renderTodayMeals(d) {
   const rows = d.today?.meals_list || [];
+  const pending = d.today?.food_pending || [];
   els.mealDialogList.replaceChildren();
-  if (!rows.length) {
+  if (!rows.length && !pending.length) {
     els.mealDialogList.append(el("p", "meal-empty", "今天还没吃呢。"));
     return;
   }
+  const hhmm = (ts) => {
+    if (!ts) return "—";
+    const date = new Date(Number(ts) * 1000);
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  };
+  for (const o of pending) {
+    const row = el("div", "meal-row");
+    row.append(el("span", "meal-row__time", o.status || "在路上"));
+    row.append(el("span", "meal-row__food", o.food));
+    row.append(el("span", "meal-row__who", o.paid_by === "owner" ? "主人买的" : "她自己买的"));
+    row.append(el("span", "meal-row__price", `${money(o.price)} 币`));
+    els.mealDialogList.append(row);
+  }
   for (const m of rows) {
     const row = el("div", "meal-row");
-    const date = m.at ? new Date(Number(m.at) * 1000) : null;
-    const time = date
-      ? `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
-      : "—";
-    row.append(el("span", "meal-row__time", time));
+    row.append(el("span", "meal-row__time", hhmm(m.at)));
     row.append(el("span", "meal-row__food", m.food));
     row.append(el("span", "meal-row__who", m.paid_by === "owner" ? "主人请的" : "她自己买的"));
     row.append(el("span", "meal-row__price", `${money(m.price)} 币`));
     els.mealDialogList.append(row);
+  }
+}
+
+const BOUGHT_KIND = { 吃的: "吃", 玩具: "玩具", 家具: "家具", 花: "花" };
+
+function renderTodayBought(d) {
+  const rows = (d.today?.bought || [])
+    .filter((x) => x.kind !== "吃的")
+    .slice()
+    .sort((a, b) => Number(b.at) - Number(a.at));
+  els.boughtDialogList.replaceChildren();
+  if (!rows.length) {
+    els.boughtDialogList.append(el("p", "meal-empty", "今天还没买东西。"));
+    return;
+  }
+  for (const x of rows) {
+    const row = el("div", "meal-row");
+    const date = x.at ? new Date(Number(x.at) * 1000) : null;
+    const time = date
+      ? `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
+      : "—";
+    row.append(el("span", "meal-row__time", time));
+    row.append(el("span", "meal-row__food", x.name || "—"));
+    row.append(el("span", "meal-row__who", `${BOUGHT_KIND[x.kind] || x.kind} · ${x.who || ""}`));
+    row.append(el("span", "meal-row__price", `${money(x.amount)} 币`));
+    els.boughtDialogList.append(row);
   }
 }
 
@@ -2731,7 +2920,8 @@ function renderOrderDetail() {
         : "马上到";
   els.detailBar.style.width = `${progress}%`;
   els.detailPrice.textContent = `${money(o.price)} 币`;
-  els.detailPayer.textContent = o.paid_by === "owner" ? "我请的" : "花她的钱";
+  els.detailPayer.textContent = (o.paid_by === "owner" ? "我请的" : "花她的钱") +
+    (o.raw ? (o.cooked ? " · 煮好了" : o.cooking ? " · 正在煮" : " · 生的要自己煮") : "");
   els.detailGain.textContent = `+${o.gain}`;
   const sat = Number(state.data.satiety || 0);
   const after = Math.min(100, sat + Number(o.gain || 0));
@@ -2777,20 +2967,24 @@ function renderMenu(d) {
   els.menuList.replaceChildren();
 
   for (const item of shown) {
+    const raw = state.raw && !item.for_cat && item.cookable;
+    const readyOnly = state.raw && !item.for_cat && !item.cookable;
+    const price = raw ? Math.max(1, Math.round(Number(item.price) * 0.7)) : Number(item.price);
     const card = el("div", "food");
     card.append(el("div", "food__name", item.name));
     const meta = el("div", "food__meta");
-    meta.append(el("span", "food__price", `${money(item.price)} 币`));
-    meta.append(el("span", "food__gain", item.for_cat ? "给米的" : `${item.gain} 饱 · 吃约 ${item.eat_min} 分`));
+    meta.append(el("span", "food__price", `${money(price)} 币`));
+    meta.append(el("span", "food__gain", item.for_cat ? "给米的" : raw ? "生的 · 要自己煮" : readyOnly ? "做好的 · 不用自己做" : `${item.gain} 饱 · 吃约 ${item.eat_min} 分`));
+    if (item.festival) meta.append(el("span", "food__price", "节日"));
     card.append(meta);
     const btn = el("button", "food__btn", state.payer === "owner" ? "我请" : "她买");
     btn.type = "button";
     const affordable =
       state.payer === "owner"
-        ? Number(item.price) <= Number(d.owner_coins || 0)
-        : Number(item.price) <= Number(d.coins || 0);
+        ? price <= Number(d.owner_coins || 0)
+        : price <= Number(d.coins || 0);
     btn.disabled = !affordable;
-    btn.title = affordable ? "下单" : "钱不够";
+    btn.title = affordable ? (readyOnly ? "这个送做好的" : "下单") : "钱不够";
     btn.addEventListener("click", () => orderFood(item, btn));
     card.append(btn);
     els.menuList.append(card);
@@ -2799,9 +2993,10 @@ function renderMenu(d) {
   if (!items.length) els.menuList.append(el("p", "empty-text", "菜单里没搜到，换个词试试。"));
   els.menuMore.hidden = items.length <= state.menuLimit;
   els.menuHint.textContent =
-    state.payer === "owner"
+    (state.payer === "owner"
       ? `我请客 · 我的钱包 ${money(d.owner_coins)} 币`
-      : `花她的钱 · 她兜里 ${money(d.coins)} 币`;
+      : `花她的钱 · 她兜里 ${money(d.coins)} 币`) +
+    (state.raw ? " · 只有菜是生的自己煮（七折），奶茶这些照常送做好的" : "");
 }
 
 function renderJoy(d) {
@@ -3001,6 +3196,124 @@ async function plantFlower(name, btn) {
   }
 }
 
+const ROOM_ORDER = ["客厅", "卧室", "厨房", "浴室", "装饰", "娱乐"];
+
+function renderCatTabs(container, cats, active, onPick) {
+  container.replaceChildren();
+  for (const [name, count] of cats) {
+    const btn = el("button", "cat-tab", `${name} ${count}`);
+    btn.type = "button";
+    btn.classList.toggle("is-active", name === active);
+    btn.addEventListener("click", () => onPick(name));
+    container.append(btn);
+  }
+}
+
+function renderHome(d) {
+  const comfort = Number(d.comfort || 0);
+  els.comfortValue.textContent = String(comfort);
+  els.comfortRing?.style.setProperty("--v", String(comfort));
+  const all = d.furniture || [];
+  const owned = all.filter((f) => Number(f.count || 0) > 0);
+  const units = owned.reduce((n, f) => n + Number(f.count || 0), 0);
+  els.comfortCount.textContent = String(units);
+  els.comfortBonus.textContent = `+${owned.reduce((n, f) => n + Number(f.comfort || 0) * Number(f.count || 1), 0)}`;
+  els.comfortHint.textContent =
+    "舒服值来自屋里的家具：用久了会坏，坏了就掉；添新的能补回来。";
+
+  // 分类切换（她的家具）
+  const roomCats = ROOM_ORDER.map((r) => [r, owned.filter((f) => f.room === r).reduce((n, f) => n + Number(f.count || 0), 0)])
+    .filter(([, n]) => n > 0);
+  if (roomCats.length && !roomCats.some(([r]) => r === state.roomCat)) {
+    state.roomCat = roomCats[0][0];
+  }
+  renderCatTabs(els.roomCats, roomCats, state.roomCat, (name) => {
+    state.roomCat = name;
+    renderHome(state.data);
+  });
+
+  els.roomList.replaceChildren();
+  const myItems = owned.filter((f) => f.room === state.roomCat);
+  els.roomEmpty.hidden = owned.length > 0;
+  for (const item of myItems) {
+    const card = el("div", "food");
+    card.append(el("div", "food__name", item.name));
+    const meta = el("div", "food__meta");
+    meta.append(el("span", "food__gain", `×${item.count} · +${item.comfort} 舒服/件`));
+    if (item.left_days) meta.append(el("span", "food__gain", `还剩约 ${item.left_days} 天`));
+    if (item.where) meta.append(el("span", "food__price", item.where));
+    card.append(meta);
+    const sell = el("button", "food__btn", `卖 ${money(item.resale)}`);
+    sell.type = "button";
+    sell.title = "二手六折回收";
+    sell.addEventListener("click", () => sellFurniture(item, sell));
+    card.append(sell);
+    els.roomList.append(card);
+  }
+
+  // 分类切换（家具店）
+  const shopCats = ROOM_ORDER.map((r) => [r, all.filter((f) => f.room === r && Number(f.count || 0) === 0).length])
+    .filter(([, n]) => n > 0);
+  if (shopCats.length && !shopCats.some(([r]) => r === state.furnitureCat)) {
+    state.furnitureCat = shopCats[0][0];
+  }
+  renderCatTabs(els.furnitureCats, shopCats, state.furnitureCat, (name) => {
+    state.furnitureCat = name;
+    renderHome(state.data);
+  });
+
+  els.furnitureList.replaceChildren();
+  const shopItems = all.filter((f) => f.room === state.furnitureCat && Number(f.count || 0) === 0);
+  for (const item of shopItems) {
+    const card = el("div", "food");
+    card.append(el("div", "food__name", item.name));
+    const meta = el("div", "food__meta");
+    meta.append(el("span", "food__price", `${money(item.price)} 币`));
+    meta.append(el("span", "food__gain", `+${item.comfort} 舒服`));
+    card.append(meta);
+    const btn = el("button", "food__btn", "买");
+    btn.type = "button";
+    const afford = Number(item.price) <= Number(d.coins || 0);
+    btn.disabled = !afford;
+    btn.title = afford ? "用她的币买" : "她的钱不够";
+    btn.addEventListener("click", () => buyFurniture(item, btn));
+    card.append(btn);
+    els.furnitureList.append(card);
+  }
+  if (!shopItems.length) {
+    els.furnitureList.append(el("p", "empty-text", "这一类的都买过了。"));
+  }
+  els.furnitureHint.textContent = `用她自己的币买 · 她兜里 ${money(d.coins)} 币`;
+}
+
+async function sellFurniture(item, btn) {
+  btn.disabled = true;
+  btn.textContent = "卖…";
+  try {
+    const data = await post("sell_furniture", { furniture: item.name });
+    applyState(data.state);
+    toast(data.message || `把${item.name}卖了`);
+  } catch (err) {
+    toast(errText(err));
+    btn.disabled = false;
+    btn.textContent = `卖 ${money(item.resale)}`;
+  }
+}
+
+async function buyFurniture(item, btn) {
+  btn.disabled = true;
+  btn.textContent = "买…";
+  try {
+    const data = await post("buy_furniture", { furniture: item.name });
+    applyState(data.state);
+    toast(data.message || `买到${item.name}了`);
+  } catch (err) {
+    toast(errText(err));
+    btn.disabled = false;
+    btn.textContent = "买";
+  }
+}
+
 function renderLedger(d) {
   const rows = (d.ledger || []).slice(0, state.ledgerLimit);
   els.ledgerList.replaceChildren();
@@ -3043,6 +3356,23 @@ function sourceClass(source) {
   return "source--custom";
 }
 
+function renderWeather(d) {
+  const w = d.weather;
+  if (!w || !els.weatherBar) return;
+  els.weatherBar.textContent = "";
+  els.weatherBar.append(el("span", "", w.icon || "🌤️"));
+  els.weatherBar.append(el("strong", "", `${w.month}月${w.day}日 · ${w.season}天`));
+  els.weatherBar.append(el("span", "", `· ${w.kind} ${w.now}℃（${w.low}～${w.high}℃）`));
+}
+
+function renderFestival(d) {
+  const f = d.festival;
+  els.festivalBar.hidden = !f;
+  if (!f) return;
+  const acts = (f.acts || []).join("、");
+  els.festivalBar.textContent = `今天是${f.name}：${acts}`;
+}
+
 function renderBanner(d) {
   if (Number(d.owner_coins) <= 0) {
     els.banner.hidden = false;
@@ -3059,9 +3389,10 @@ async function orderFood(item, btn) {
   btn.disabled = true;
   btn.textContent = "下单中…";
   try {
-    const data = await post("order", { food: item.name, payer: state.payer });
+    const raw = state.raw && !item.for_cat;
+    const data = await post("order", { food: item.name, payer: state.payer, raw });
     applyState(data.state);
-    toast(`下单了：${item.name}，${state.data?.config?.delivery_minutes ?? 3} 分钟后到`);
+    toast(`下单了：${item.name}${raw ? "（生的，到了要自己煮）" : ""}，${state.data?.config?.delivery_minutes ?? 3} 分钟后到`);
   } catch (err) {
     toast(errText(err));
   } finally {
@@ -3136,10 +3467,11 @@ function setPayer(payer) {
 }
 
 function setTab(tab) {
-  state.tab = ["food", "play", "flower"].includes(tab) ? tab : "food";
+  state.tab = ["food", "play", "flower", "home"].includes(tab) ? tab : "food";
   els.pageFood.hidden = state.tab !== "food";
   els.pagePlay.hidden = state.tab !== "play";
   els.pageFlower.hidden = state.tab !== "flower";
+  els.pageHome.hidden = state.tab !== "home";
   els.tabButtons.forEach((btn) => {
     const on = btn.dataset.tab === state.tab;
     btn.classList.toggle("is-active", on);
@@ -3226,6 +3558,10 @@ function bindEvents() {
     if (state.data) renderTodayMeals(state.data);
     showDialog(els.mealDialog);
   });
+  els.todayBoughtBtn?.addEventListener("click", () => {
+    if (state.data) renderTodayBought(state.data);
+    showDialog(els.boughtDialog);
+  });
   els.bgBtn.addEventListener("click", openBg);
   els.bgFile.addEventListener("change", () => {
     const file = els.bgFile.files && els.bgFile.files[0];
@@ -3270,7 +3606,7 @@ function bindEvents() {
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => closeDialog($(btn.dataset.close)));
   });
-  [els.walletDialog, els.giftDialog, els.orderDialog, els.paletteDialog, els.mealDialog, els.bgDialog].forEach((dialog) => {
+  [els.walletDialog, els.giftDialog, els.orderDialog, els.paletteDialog, els.mealDialog, els.boughtDialog, els.bgDialog].forEach((dialog) => {
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) closeDialog(dialog);
     });
@@ -3279,6 +3615,16 @@ function bindEvents() {
   els.payerGroup.addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-payer]");
     if (btn) setPayer(btn.dataset.payer);
+  });
+
+  els.rawGroup?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-raw]");
+    if (!btn) return;
+    state.raw = btn.dataset.raw === "raw";
+    els.rawGroup.querySelectorAll("button[data-raw]").forEach((b) => {
+      b.classList.toggle("is-active", b === btn);
+    });
+    if (state.data) renderMenu(state.data);
   });
 
   els.toyPayerGroup?.addEventListener("click", (event) => {
