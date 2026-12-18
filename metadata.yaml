@@ -1,7 +1,7 @@
 name: astrbot_plugin_fishlife
 display_name: 小鱼生活
 desc: |
-  加入交流群 151268277
+  想聊聊怎么养鱼、反馈问题或许愿新功能，欢迎加入交流群 151268277。
 
   给小鱼一套属于她自己的生活：有币、会饿、会自己点外卖，到点真的吃掉；不用你一直盯着也能过日子。
   · 钱与饿：虚拟币 + 饥饿度，干活、答题能赚钱，钱不够会自己想办法。
@@ -10,7 +10,7 @@ desc: |
   · 生活细节：窗台种花浇水、买家具换布局、拿玩具玩一会儿自己收，还会看时间、天气和节日。
   · 可视化页面：在 AstrBot 的插件页面里点单、转账、设置「我的钱」、翻账单、换背景。
   装好只要在插件配置里填「主人 QQ」，其余走默认即可；存档自动保存在 data/plugin_data/astrbot_plugin_fishlife。
-short_desc: 加入交流群 151268277 ｜ 会自己点外卖、自己拿、自己吃的虚拟生活插件
+short_desc: 会自己点外卖、自己拿、自己吃的虚拟生活插件
 version: "1.4.76"
 author: star-beichen
 repo: https://github.com/star-beichen/astrbot_plugin_fish_life
