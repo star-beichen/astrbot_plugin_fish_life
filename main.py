@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import math
 import operator
 import os
 import random
@@ -40,6 +41,7 @@ except AttributeError:
 # ── 可调参数 ──
 DAILY_ALLOWANCE = 20      # 每天自动到账
 DELIVERY_MINUTES = 3      # 外卖要等几分钟
+RAW_RATE = 0.7            # 生鲜外卖按做好的七折
 AUTO_PICKUP_MINUTES = 1   # 送到后多久自己去拿
 AUTO_EAT_MINUTES = 1      # 拿到后多久自己开吃
 HUNGER_PER_HOUR = 5       # 每小时掉多少饱腹
@@ -352,15 +354,18 @@ def lookup_toy(name: str):
     if q in TOY_INDEX:
         return TOY_INDEX[q]
     for t in TOY_ITEMS:
-        if q in t["aliases"]:
+        if q in t.get("aliases", []):
             return t
     for t in TOY_ITEMS:
         if q in t["name"]:
             return t
     for t in TOY_ITEMS:
-        for a in t["aliases"]:
+        for a in t.get("aliases", []):
             if a in q:
                 return t
+    for it in festival_toys():
+        if q and (q == it["name"] or q in it["name"] or it["name"] in q):
+            return it
     return None
 
 
@@ -378,6 +383,432 @@ FLOWER_STAGES = ["种子", "发芽", "长叶", "结蕾", "开花"]
 def lookup_flower(name: str):
     q = (name or "").strip()
     for f in FLOWERS:
+        if q and (q == f["name"] or q in f["name"] or f["name"] in q):
+            return f
+    return None
+
+
+
+
+# ── 天气：按季节和日期生成，同一天不会一直变 ──
+SEASONS = {
+    "春": ((3, 1), (5, 31)),
+    "夏": ((6, 1), (8, 31)),
+    "秋": ((9, 1), (11, 30)),
+    "冬": ((12, 1), (2, 28)),
+}
+WEATHER_POOL = {
+    "春": [("晴", 5), ("多云", 4), ("阴", 2), ("小雨", 3), ("大风", 1)],
+    "夏": [("晴", 5), ("多云", 3), ("雷阵雨", 3), ("大雨", 2), ("闷热", 2)],
+    "秋": [("晴", 5), ("多云", 3), ("阴", 2), ("小雨", 2), ("大风", 1)],
+    "冬": [("晴", 4), ("多云", 2), ("阴", 2), ("小雪", 3), ("大风", 1), ("雾", 1)],
+}
+MONTH_TEMP = {1: (-6, 6), 2: (-3, 9), 3: (4, 15), 4: (10, 22), 5: (15, 27),
+              6: (20, 31), 7: (24, 35), 8: (23, 34), 9: (18, 28), 10: (12, 22),
+              11: (5, 15), 12: (-4, 7)}
+WEATHER_ICON = {"晴": "☀️", "多云": "⛅", "阴": "☁️", "小雨": "🌧️", "大雨": "🌧️",
+                "雷阵雨": "⛈️", "小雪": "🌨️", "大风": "🌬️", "雾": "🌫️", "闷热": "🥵"}
+
+
+def season_of(day: str = "") -> str:
+    try:
+        m = int((day or time.strftime("%Y-%m-%d"))[5:7])
+    except (TypeError, ValueError):
+        m = time.localtime().tm_mon
+    if 3 <= m <= 5:
+        return "春"
+    if 6 <= m <= 8:
+        return "夏"
+    if 9 <= m <= 11:
+        return "秋"
+    return "冬"
+
+
+def _pick(rng, pool):
+    total = sum(w for _, w in pool)
+    r = rng.uniform(0, total)
+    upto = 0
+    for name, w in pool:
+        upto += w
+        if r <= upto:
+            return name
+    return pool[-1][0]
+
+
+def make_weather(day: str):
+    """同一天固定一种天气，实时温度在最低～最高之间浮动。"""
+    season = season_of(day)
+    rng = random.Random(f"{day}-{season}")
+    kind = _pick(rng, WEATHER_POOL[season])
+    try:
+        mon = int(day[5:7])
+    except (TypeError, ValueError):
+        mon = time.localtime().tm_mon
+    lo, hi = MONTH_TEMP.get(mon, (-5, 30))
+    base = rng.randint(lo, hi)
+    if kind in ("小雨", "大雨", "雷阵雨", "小雪", "雾"):
+        base -= rng.randint(1, 4)
+    if kind == "闷热":
+        base += rng.randint(1, 3)
+    low = base - rng.randint(2, 5)
+    high = base + rng.randint(2, 5)
+    return {"date": day, "season": season, "kind": kind, "low": int(low), "high": int(high),
+            "icon": WEATHER_ICON.get(kind, "🌤️")}
+
+
+def now_temp(w: dict) -> int:
+    """按一天里的时段给个当前温度：早上低、下午高。"""
+    if not w:
+        return 0
+    hour = time.localtime().tm_hour + time.localtime().tm_min / 60
+    # 5 点最冷、15 点最热
+    phase = math.sin((hour - 9) / 24 * 2 * math.pi)
+    lo, hi = int(w.get("low", 0)), int(w.get("high", 0))
+    return int(round((lo + hi) / 2 + (hi - lo) / 2 * max(-1.0, min(1.0, phase))))
+
+
+# ── 节日：知道今天什么节、该干什么、有哪些限定东西 ──
+_CNY = {2024: "2024-02-10", 2025: "2025-01-29", 2026: "2026-02-17", 2027: "2027-02-06",
+        2028: "2028-01-26", 2029: "2029-02-13", 2030: "2030-02-03", 2031: "2031-01-23",
+        2032: "2032-02-11"}
+_DUANWU = {2024: "2024-06-10", 2025: "2025-05-31", 2026: "2026-06-19", 2027: "2027-06-09",
+           2028: "2028-05-28", 2029: "2029-06-16", 2030: "2030-06-05"}
+_ZHONGQIU = {2024: "2024-09-17", 2025: "2025-10-06", 2026: "2026-09-25", 2027: "2027-09-15",
+             2028: "2028-10-03", 2029: "2029-09-22", 2030: "2030-09-12"}
+_QIXI = {2024: "2024-08-10", 2025: "2025-08-29", 2026: "2026-08-19", 2027: "2027-08-08",
+         2028: "2028-08-26", 2029: "2029-08-16", 2030: "2030-08-05"}
+_CHONGYANG = {2024: "2024-10-11", 2025: "2025-10-29", 2026: "2026-10-18", 2027: "2027-10-08",
+              2028: "2028-10-26", 2029: "2029-10-16", 2030: "2030-10-05"}
+_LABA = {2024: "2024-01-18", 2025: "2025-01-07", 2026: "2026-01-26", 2027: "2027-01-15",
+         2028: "2028-01-04", 2029: "2029-01-23", 2030: "2030-01-12"}
+_QINGMING = {2024: "2024-04-04", 2025: "2025-04-04", 2026: "2026-04-05", 2027: "2027-04-05",
+             2028: "2028-04-04", 2029: "2029-04-04", 2030: "2030-04-05"}
+
+FESTIVALS = [
+    {"name": "春节", "span": 4, "md": [],
+     "acts": ["给主人拜年说吉祥话", "跟主人讨个红包（主人给了会到账）", "吃饺子、年糕", "贴对联、挂灯笼"],
+     "foods": [("饺子", 18, 30), ("年糕", 20, 28)],
+     "furniture": [("对联", 30, 5), ("灯笼", 40, 6), ("福字", 15, 4)],
+     "toys": [("鞭炮", 30, 10, 20), ("烟花棒", 25, 9, 30)]},
+    {"name": "元宵节", "span": 1, "md": [],
+     "acts": ["吃汤圆", "提花灯"],
+     "foods": [("汤圆", 15, 26)],
+     "furniture": [("花灯", 35, 6)],
+     "toys": []},
+    {"name": "端午节", "span": 1, "md": [],
+     "acts": ["吃粽子", "挂艾草", "戴香囊"],
+     "foods": [("粽子", 12, 24)],
+     "furniture": [("艾草", 15, 4)],
+     "toys": [("香囊", 20, 8, 40)]},
+    {"name": "七夕", "span": 1, "md": [],
+     "acts": ["吃巧果", "许个愿"],
+     "foods": [("巧果", 15, 22)],
+     "furniture": [("玫瑰", 30, 5)],
+     "toys": []},
+    {"name": "中秋节", "span": 1, "md": [],
+     "acts": ["吃月饼", "看月亮", "提兔子灯"],
+     "foods": [("月饼", 20, 26)],
+     "furniture": [("兔子灯", 25, 5)],
+     "toys": []},
+    {"name": "重阳节", "span": 1, "md": [],
+     "acts": ["吃重阳糕", "出去走走"],
+     "foods": [("重阳糕", 15, 22)],
+     "furniture": [], "toys": []},
+    {"name": "腊八", "span": 1, "md": [],
+     "acts": ["喝腊八粥"],
+     "foods": [("腊八粥", 10, 22)],
+     "furniture": [], "toys": []},
+    {"name": "清明节", "span": 1, "md": [],
+     "acts": ["吃青团"],
+     "foods": [("青团", 12, 22)],
+     "furniture": [], "toys": []},
+    {"name": "跨年", "span": 1, "md": ["12-31"],
+     "acts": ["陪主人一起跨年倒数", "说一声新年好"],
+     "foods": [("跨年蛋糕", 22, 25)],
+     "furniture": [("彩带", 15, 2)],
+     "toys": [("小礼花", 20, 8, 30)]},
+    {"name": "元旦", "span": 1, "md": ["01-01"],
+     "acts": ["跟主人说新年好"],
+     "foods": [], "furniture": [], "toys": [("烟花棒", 25, 9, 30)]},
+    {"name": "情人节", "span": 1, "md": ["02-14"],
+     "acts": ["吃巧克力"],
+     "foods": [("巧克力", 20, 18)], "furniture": [("玫瑰", 30, 5)], "toys": []},
+    {"name": "儿童节", "span": 1, "md": ["06-01"],
+     "acts": ["吃棒棒糖", "吹气球"],
+     "foods": [("棒棒糖", 5, 12)], "furniture": [], "toys": [("气球", 8, 6, 40)]},
+    {"name": "劳动节", "span": 1, "md": ["05-01"], "acts": ["歇一天"], "foods": [], "furniture": [], "toys": []},
+    {"name": "国庆节", "span": 3, "md": ["10-01"], "acts": ["放假高兴一下"], "foods": [("糖葫芦", 10, 18)], "furniture": [], "toys": []},
+    {"name": "万圣夜", "span": 1, "md": ["10-31"], "acts": ["吃糖", "摆南瓜灯"],
+     "foods": [("糖果", 8, 15)], "furniture": [("南瓜灯", 40, 7)], "toys": []},
+    {"name": "平安夜", "span": 1, "md": ["12-24"], "acts": ["等圣诞"], "foods": [("姜饼", 15, 18)], "furniture": [], "toys": []},
+    {"name": "圣诞节", "span": 1, "md": ["12-25"], "acts": ["吃姜饼", "摆圣诞树"],
+     "foods": [("姜饼", 15, 18)], "furniture": [("圣诞树", 80, 10), ("圣诞袜", 20, 4)], "toys": []},
+]
+
+
+def _shift(date_str: str, days: int) -> str:
+    d = time.strptime(date_str, "%Y-%m-%d")
+    return time.strftime("%Y-%m-%d", time.localtime(time.mktime(d) + days * 86400))
+
+
+def _festival_calendar():
+    """把农历节日换算成具体日期，返回 {日期: 节日}。"""
+    cal = {}
+    for f in FESTIVALS:
+        for md in f.get("md") or []:
+            for y in range(2024, 2033):
+                d0 = f"{y}-{md}"
+                for i in range(max(1, f.get("span", 1))):
+                    cal[_shift(d0, i)] = f
+    lunar = [
+        (FESTIVALS[0], _CNY, -1),      # 除夕也算过年
+        (FESTIVALS[0], _CNY, 0),
+        (FESTIVALS[1], _CNY, 14),      # 元宵 = 正月十五
+        (FESTIVALS[2], _DUANWU, 0),
+        (FESTIVALS[3], _QIXI, 0),
+        (FESTIVALS[4], _ZHONGQIU, 0),
+        (FESTIVALS[5], _CHONGYANG, 0),
+        (FESTIVALS[6], _LABA, 0),
+        (FESTIVALS[7], _QINGMING, 0),
+    ]
+    for fest, table, off in lunar:
+        for _, base in table.items():
+            d0 = _shift(base, off)
+            for i in range(max(1, fest.get("span", 1))):
+                cal[_shift(d0, i)] = fest
+    return cal
+
+
+_FESTIVAL_CAL = _festival_calendar()
+
+
+def festival_today(day: str = ""):
+    return _FESTIVAL_CAL.get(day or time.strftime("%Y-%m-%d"))
+
+
+
+def festival_foods():
+    have = {i[0] for i in ITEMS}
+    return [{"name": n, "price": pr, "gain": g}
+            for n, pr, g in _festival_goods("food") if n not in have]
+
+
+def festival_furniture():
+    return [{"name": n, "aliases": [], "price": pr, "comfort": c, "room": "装饰", "note": "节日限定"}
+            for n, pr, c in _festival_goods("furniture")]
+
+
+def festival_toys():
+    return [{"name": n, "price": pr, "joy": j, "uses": u, "aliases": []}
+            for n, pr, j, u in _festival_goods("toys")]
+
+def _festival_goods(kind: str):
+    """今天能买的节日限定东西。kind: food / furniture / toys"""
+    f = festival_today()
+    if not f:
+        return []
+    key = {"food": "foods", "furniture": "furniture", "toys": "toys"}.get(kind, kind)
+    return list(f.get(key) or [])
+
+# ── 家具：买回来摆着涨舒服值；用久了会坏，坏了舒服值就掉 ──
+INITIAL_COMFORT = 0
+FURNITURE_LIFE_DAYS_BASE = 2    # 家具至少能用几天
+FURNITURE_LIFE_DAYS_RATE = 0.08  # 每 1 币多耐用多少天
+FURNITURE = [
+    {"name": "牙刷", "room": "浴室", "price": 5, "comfort": 1, "note": "刷牙"},
+    {"name": "拖鞋", "room": "浴室", "price": 6, "comfort": 1, "note": "走路不凉"},
+    {"name": "毛巾", "room": "浴室", "price": 8, "comfort": 1, "note": "擦头发"},
+    {"name": "碗筷", "room": "厨房", "price": 10, "comfort": 1, "note": "吃饭"},
+    {"name": "海报", "room": "装饰", "price": 12, "comfort": 2, "note": "贴墙上"},
+    {"name": "体温计", "room": "浴室", "price": 15, "comfort": 1, "note": "量体温"},
+    {"name": "小夜灯", "room": "装饰", "price": 15, "comfort": 2, "note": "睡觉不怕黑"},
+    {"name": "枕头", "room": "卧室", "price": 15, "comfort": 2, "note": "软的"},
+    {"name": "水壶", "room": "厨房", "price": 15, "comfort": 1, "note": "烧水"},
+    {"name": "椅子", "room": "厨房", "price": 18, "comfort": 2, "note": "坐着"},
+    {"name": "台灯", "room": "卧室", "price": 20, "comfort": 2, "note": "晚上不黑"},
+    {"name": "窗帘", "room": "客厅", "price": 20, "comfort": 2, "note": "挡太阳"},
+    {"name": "米窗帘", "room": "客厅", "price": 20, "comfort": 2, "note": "挡太阳"},
+    {"name": "绿植", "room": "装饰", "price": 20, "comfort": 3, "note": "浇水"},
+    {"name": "蓝窗帘", "room": "客厅", "price": 20, "comfort": 2, "note": "挡太阳"},
+    {"name": "星星灯", "room": "装饰", "price": 25, "comfort": 3, "note": "一闪一闪"},
+    {"name": "茶几", "room": "客厅", "price": 25, "comfort": 3, "note": "放零食"},
+    {"name": "锅", "room": "厨房", "price": 25, "comfort": 2, "note": "煮汤圆"},
+    {"name": "镜子", "room": "浴室", "price": 25, "comfort": 2, "note": "照一照"},
+    {"name": "窗户", "room": "客厅", "price": 30, "comfort": 2, "note": "能看见外面"},
+    {"name": "药箱", "room": "客厅", "price": 30, "comfort": 1, "note": "常备药"},
+    {"name": "落地灯", "room": "客厅", "price": 30, "comfort": 3, "note": "暖光"},
+    {"name": "圆地毯", "room": "客厅", "price": 35, "comfort": 4, "note": "圆圆的"},
+    {"name": "地毯", "room": "客厅", "price": 35, "comfort": 4, "note": "踩上去软软的"},
+    {"name": "方地毯", "room": "客厅", "price": 35, "comfort": 4, "note": "方方的"},
+    {"name": "加湿器", "room": "卧室", "price": 40, "comfort": 2, "note": "嗓子不干"},
+    {"name": "被子", "room": "卧室", "price": 40, "comfort": 5, "note": "盖着暖暖的"},
+    {"name": "沙发", "room": "客厅", "price": 45, "comfort": 6, "note": "窝着发呆"},
+    {"name": "米色沙发", "room": "客厅", "price": 45, "comfort": 6, "note": "窝着发呆"},
+    {"name": "粉色沙发", "room": "客厅", "price": 45, "comfort": 6, "note": "窝着发呆"},
+    {"name": "餐桌", "room": "厨房", "price": 50, "comfort": 4, "note": "吃饭地方"},
+    {"name": "厚被子", "room": "卧室", "price": 55, "comfort": 4, "note": "冬天盖"},
+    {"name": "梳妆台", "room": "卧室", "price": 55, "comfort": 4, "note": "照镜子"},
+    {"name": "书架", "room": "客厅", "price": 60, "comfort": 5, "note": "看书"},
+    {"name": "暖气片", "room": "客厅", "price": 60, "comfort": 4, "note": "冬天不冷"},
+    {"name": "灶台", "room": "厨房", "price": 70, "comfort": 5, "note": "做饭"},
+    {"name": "衣柜", "room": "卧室", "price": 70, "comfort": 4, "note": "放衣服"},
+    {"name": "鱼缸", "room": "装饰", "price": 75, "comfort": 6, "note": "看鱼"},
+    {"name": "布艺床", "room": "卧室", "price": 80, "comfort": 8, "note": "睡觉"},
+    {"name": "床", "room": "卧室", "price": 80, "comfort": 8, "note": "睡觉"},
+    {"name": "木床", "room": "卧室", "price": 80, "comfort": 8, "note": "睡觉"},
+    {"name": "羽绒服", "room": "卧室", "price": 80, "comfort": 3, "note": "出门穿"},
+    {"name": "吊椅", "room": "客厅", "price": 90, "comfort": 6, "note": "坐着晃"},
+    {"name": "冰箱", "room": "厨房", "price": 110, "comfort": 6, "note": "存吃的"},
+    {"name": "电视", "room": "客厅", "price": 120, "comfort": 8, "note": "看动画片"},
+    {"name": "空调", "room": "卧室", "price": 120, "comfort": 5, "note": "冷暖都能调"},
+    {"name": "浴缸", "room": "浴室", "price": 130, "comfort": 7, "note": "泡澡"},
+    {"name": "落地钟", "room": "客厅", "price": 220, "comfort": 6, "note": "整点响"},
+    {"name": "按摩椅", "room": "卧室", "price": 380, "comfort": 8, "note": "按一按"},
+    {"name": "真皮沙发", "room": "客厅", "price": 450, "comfort": 10, "note": "很软"},
+    {"name": "壁炉", "room": "客厅", "price": 520, "comfort": 9, "note": "冬天暖"},
+    {"name": "水晶吊灯", "room": "客厅", "price": 600, "comfort": 10, "note": "亮晶晶"},
+    {"name": "家庭影院", "room": "客厅", "price": 700, "comfort": 12, "note": "看电影"},
+    {"name": "钢琴", "room": "客厅", "price": 800, "comfort": 12, "note": "弹一首"},
+    # 追加品种
+    {"name": "单人沙发", "room": "客厅", "price": 40, "comfort": 5, "note": "一个人窝着"},
+    {"name": "电视柜", "room": "客厅", "price": 65, "comfort": 5, "note": "放电视"},
+    {"name": "收纳柜", "room": "客厅", "price": 55, "comfort": 4, "note": "收杂物"},
+    {"name": "挂钟", "room": "客厅", "price": 40, "comfort": 3, "note": "整点看得见"},
+    {"name": "相框", "room": "客厅", "price": 15, "comfort": 1, "note": "放照片"},
+    {"name": "落地扇", "room": "客厅", "price": 45, "comfort": 3, "note": "夏天吹风"},
+    {"name": "星空投影灯", "room": "客厅", "price": 60, "comfort": 5, "note": "关灯看星星"},
+    {"name": "摇椅", "room": "客厅", "price": 70, "comfort": 5, "note": "坐着慢慢晃"},
+    {"name": "榻榻米垫", "room": "客厅", "price": 50, "comfort": 4, "note": "坐地上"},
+    {"name": "榻榻米桌", "room": "客厅", "price": 60, "comfort": 4, "note": "矮矮的"},
+
+    {"name": "床头柜", "room": "卧室", "price": 35, "comfort": 3, "note": "放手机"},
+    {"name": "小书桌", "room": "卧室", "price": 55, "comfort": 4, "note": "写作业"},
+    {"name": "化妆柜", "room": "卧室", "price": 65, "comfort": 4, "note": "放化妆品"},
+    {"name": "香薰机", "room": "卧室", "price": 45, "comfort": 4, "note": "有香味"},
+    {"name": "抱枕", "room": "卧室", "price": 20, "comfort": 2, "note": "抱着睡"},
+    {"name": "电热毯", "room": "卧室", "price": 60, "comfort": 3, "note": "冬天暖和"},
+    {"name": "落地衣架", "room": "卧室", "price": 35, "comfort": 2, "note": "挂外套"},
+    {"name": "床头灯", "room": "卧室", "price": 25, "comfort": 2, "note": "睡前开"},
+    {"name": "地毯小垫", "room": "卧室", "price": 25, "comfort": 2, "note": "下床不冰"},
+    {"name": "窗帘夹", "room": "卧室", "price": 8, "comfort": 1, "note": "夹住不透光"},
+
+    {"name": "电饭煲", "room": "厨房", "price": 60, "comfort": 3, "note": "煮饭"},
+    {"name": "微波炉", "room": "厨房", "price": 90, "comfort": 4, "note": "热饭"},
+    {"name": "烤箱", "room": "厨房", "price": 120, "comfort": 5, "note": "烤饼干"},
+    {"name": "菜刀架", "room": "厨房", "price": 20, "comfort": 2, "note": "放刀"},
+    {"name": "调料架", "room": "厨房", "price": 25, "comfort": 2, "note": "整整齐齐"},
+    {"name": "冰箱贴", "room": "厨房", "price": 10, "comfort": 1, "note": "贴冰箱上"},
+    {"name": "咖啡机", "room": "厨房", "price": 100, "comfort": 4, "note": "煮咖啡"},
+    {"name": "榨汁机", "room": "厨房", "price": 70, "comfort": 3, "note": "榨果汁"},
+    {"name": "洗碗池", "room": "厨房", "price": 80, "comfort": 4, "note": "洗碗"},
+
+    {"name": "浴球", "room": "浴室", "price": 8, "comfort": 1, "note": "起泡"},
+    {"name": "浴巾架", "room": "浴室", "price": 30, "comfort": 2, "note": "挂毛巾"},
+    {"name": "吹风机", "room": "浴室", "price": 50, "comfort": 3, "note": "吹头发"},
+    {"name": "电动牙刷", "room": "浴室", "price": 45, "comfort": 3, "note": "刷得干净"},
+    {"name": "泡脚桶", "room": "浴室", "price": 60, "comfort": 3, "note": "泡脚"},
+    {"name": "浴帘", "room": "浴室", "price": 35, "comfort": 2, "note": "挡水"},
+    {"name": "化妆镜", "room": "浴室", "price": 40, "comfort": 2, "note": "照脸"},
+    {"name": "洗面奶架", "room": "浴室", "price": 15, "comfort": 1, "note": "放瓶子"},
+
+    {"name": "风铃", "room": "装饰", "price": 20, "comfort": 2, "note": "叮当响"},
+    {"name": "挂画", "room": "装饰", "price": 35, "comfort": 3, "note": "墙上好看"},
+    {"name": "小摆件", "room": "装饰", "price": 15, "comfort": 1, "note": "桌上摆着"},
+    {"name": "花瓶", "room": "装饰", "price": 25, "comfort": 2, "note": "插花"},
+    {"name": "香薰蜡烛", "room": "装饰", "price": 30, "comfort": 3, "note": "点着香"},
+    {"name": "仿真花", "room": "装饰", "price": 20, "comfort": 2, "note": "不用浇"},
+    {"name": "照片墙", "room": "装饰", "price": 40, "comfort": 3, "note": "贴满照片"},
+    {"name": "水晶球", "room": "装饰", "price": 25, "comfort": 2, "note": "摇一摇下雪"},
+
+    # 娱乐
+    {"name": "麦克风", "room": "娱乐", "price": 60, "comfort": 4, "note": "唱歌"},
+    {"name": "音响", "room": "娱乐", "price": 120, "comfort": 5, "note": "放歌"},
+    {"name": "尤克里里", "room": "娱乐", "price": 70, "comfort": 4, "note": "弹小曲"},
+    {"name": "游戏机", "room": "娱乐", "price": 300, "comfort": 6, "note": "打游戏"},
+    {"name": "跳舞毯", "room": "娱乐", "price": 100, "comfort": 4, "note": "跳舞"},
+    {"name": "投影仪", "room": "娱乐", "price": 400, "comfort": 6, "note": "看片"},
+    # 第三批
+    {"name": "双人沙发", "room": "客厅", "price": 90, "comfort": 6, "note": "一起坐"},
+    {"name": "落地收纳箱", "room": "客厅", "price": 30, "comfort": 3, "note": "收东西"},
+    {"name": "报刊架", "room": "客厅", "price": 35, "comfort": 2, "note": "放杂志"},
+    {"name": "小推车", "room": "客厅", "price": 45, "comfort": 3, "note": "推零食"},
+    {"name": "隔断帘", "room": "客厅", "price": 40, "comfort": 3, "note": "挡一挡"},
+    {"name": "猫窝", "room": "客厅", "price": 55, "comfort": 4, "note": "米睡的"},
+    {"name": "植物架", "room": "客厅", "price": 40, "comfort": 3, "note": "摆绿植"},
+    {"name": "相片柜", "room": "客厅", "price": 50, "comfort": 3, "note": "放相册"},
+
+    {"name": "床头软包", "room": "卧室", "price": 75, "comfort": 5, "note": "靠着舒服"},
+    {"name": "席梦思垫", "room": "卧室", "price": 120, "comfort": 6, "note": "睡着软"},
+    {"name": "乳胶枕", "room": "卧室", "price": 60, "comfort": 4, "note": "护脖子"},
+    {"name": "首饰盒", "room": "卧室", "price": 25, "comfort": 2, "note": "放小东西"},
+    {"name": "夏日凉席", "room": "卧室", "price": 45, "comfort": 3, "note": "凉快"},
+    {"name": "加厚窗帘", "room": "卧室", "price": 45, "comfort": 3, "note": "不透光"},
+    {"name": "小风扇", "room": "卧室", "price": 35, "comfort": 2, "note": "吹着睡"},
+    {"name": "睡裙挂架", "room": "卧室", "price": 30, "comfort": 2, "note": "挂衣服"},
+
+    {"name": "空气炸锅", "room": "厨房", "price": 110, "comfort": 5, "note": "炸薯条"},
+    {"name": "咖啡杯架", "room": "厨房", "price": 20, "comfort": 2, "note": "挂杯子"},
+    {"name": "沥水架", "room": "厨房", "price": 30, "comfort": 2, "note": "晾碗"},
+    {"name": "保鲜盒", "room": "厨房", "price": 25, "comfort": 2, "note": "装剩菜"},
+    {"name": "蒸锅", "room": "厨房", "price": 55, "comfort": 3, "note": "蒸包子"},
+    {"name": "电陶炉", "room": "厨房", "price": 90, "comfort": 4, "note": "煮火锅"},
+    {"name": "洗碗机", "room": "厨房", "price": 350, "comfort": 7, "note": "不用洗碗"},
+    {"name": "果盘", "room": "厨房", "price": 15, "comfort": 1, "note": "放水果"},
+
+    {"name": "浴室置物架", "room": "浴室", "price": 40, "comfort": 3, "note": "放瓶子"},
+    {"name": "浴室地垫", "room": "浴室", "price": 25, "comfort": 2, "note": "防滑"},
+    {"name": "花洒", "room": "浴室", "price": 120, "comfort": 5, "note": "洗澡舒服"},
+    {"name": "马桶刷", "room": "浴室", "price": 10, "comfort": 1, "note": "干净"},
+    {"name": "浴室香薰", "room": "浴室", "price": 25, "comfort": 2, "note": "没味道"},
+    {"name": "洗牙器", "room": "浴室", "price": 150, "comfort": 4, "note": "冲牙"},
+    {"name": "浴袍", "room": "浴室", "price": 60, "comfort": 4, "note": "裹着"},
+
+    {"name": "月球灯", "room": "装饰", "price": 45, "comfort": 4, "note": "月亮"},
+    {"name": "挂毯", "room": "装饰", "price": 40, "comfort": 3, "note": "墙上"},
+    {"name": "干花束", "room": "装饰", "price": 25, "comfort": 2, "note": "不用浇"},
+    {"name": "装饰画框", "room": "装饰", "price": 30, "comfort": 2, "note": "挂在墙上"},
+    {"name": "小旗串", "room": "装饰", "price": 20, "comfort": 2, "note": "拉一串"},
+    {"name": "相册书", "room": "装饰", "price": 35, "comfort": 3, "note": "看照片"},
+    {"name": "桌面小盆栽", "room": "装饰", "price": 15, "comfort": 1, "note": "养着"},
+    {"name": "星星贴纸", "room": "装饰", "price": 8, "comfort": 1, "note": "贴墙上"},
+
+    {"name": "电子琴", "room": "娱乐", "price": 150, "comfort": 5, "note": "弹琴"},
+    {"name": "吉他", "room": "娱乐", "price": 200, "comfort": 5, "note": "弹唱"},
+    {"name": "黑胶唱片机", "room": "娱乐", "price": 260, "comfort": 6, "note": "放唱片"},
+    {"name": "VR眼镜", "room": "娱乐", "price": 400, "comfort": 6, "note": "看虚拟"},
+    {"name": "卡拉OK机", "room": "娱乐", "price": 180, "comfort": 5, "note": "唱歌"},
+    {"name": "桌游箱", "room": "娱乐", "price": 60, "comfort": 4, "note": "一起玩"},
+    {"name": "台球桌", "room": "娱乐", "price": 700, "comfort": 8, "note": "打台球"},
+    {"name": "飞镖盘", "room": "娱乐", "price": 80, "comfort": 4, "note": "丢飞镖"},
+]
+FURNITURE_INDEX = {f["name"]: f for f in FURNITURE}
+RESALE_RATE = 0.6     # 二手家具按原价六折回收
+
+
+def resale_price(name: str) -> int:
+    item = FURNITURE_INDEX.get(name)
+    if not item:
+        return 0
+    return max(1, int(round(int(item["price"]) * RESALE_RATE)))
+
+
+def lookup_furniture(name: str):
+    q = (name or "").strip()
+    if not q:
+        return None
+    if q in FURNITURE_INDEX:
+        return FURNITURE_INDEX[q]
+    for f in FURNITURE:
+        if q in f.get("aliases", []):
+            return f
+    for f in FURNITURE:
+        if q in f["name"]:
+            return f
+    for f in FURNITURE:
+        for a in f.get("aliases", []):
+            if a in q:
+                return f
+    for f in festival_furniture():
         if q and (q == f["name"] or q in f["name"] or f["name"] in q):
             return f
     return None
@@ -732,6 +1163,11 @@ def _price_unknown(text: str):
 
 
 def lookup(food: str):
+    """先看今天有没有节日限定吃的，再查普通菜单。"""
+    q = (food or "").strip()
+    for item in festival_foods():
+        if q and (q == item["name"] or q in item["name"] or item["name"] in q):
+            return item["price"], item["gain"]
     """一份外卖可能有好几样，价格和抵饱都累加。认不出的部分也要收钱。"""
     f = (food or "").strip()
     if not f:
@@ -771,7 +1207,7 @@ def _parse_ids(v) -> set:
 
 # ── 钱只在主人明说时才给 ──
 # 「我给你买」只是答应买东西，不是发钱；钱没到账就是没到账。
-_GIFT_MONEY_WORDS = ("钱", "币", "红包", "零花", "零用", "生活费", "打赏")
+_GIFT_MONEY_WORDS = ("钱", "币", "红包", "压岁钱", "利是", "零花", "零用", "生活费", "打赏")
 _GIFT_BUY_PATTERNS = (
     "给你买", "给她买", "给小鱼买", "帮你买",
     "买给你", "买给她", "买给小鱼", "我买给",
@@ -1040,29 +1476,39 @@ def _today():
     return time.strftime("%Y-%m-%d")
 
 
-# 上午还没到饭点，别把中午的正餐提前买回来。
-_MAIN_DISH_WORDS = (
-    "火锅", "烧烤", "烤肉", "烤串", "烤鱼", "烤鸭", "牛排", "小龙虾", "酸菜鱼",
-    "水煮鱼", "部队锅", "寿喜锅", "麻辣烫", "麻辣香锅", "日料", "自助",
-    "饭", "面", "粉", "饺", "馄饨", "便当", "披萨", "汉堡", "炸鸡", "寿司",
-    "三明治", "焗", "咖喱", "拌饭", "鸡排", "鸡腿",
+# 只有「菜」能点生的自己煮；奶茶、饮料、零食、甜品只能点做好的。
+_NOT_RAW_WORDS = (
+    "奶茶", "可乐", "咖啡", "拿铁", "牛奶", "酸奶", "果汁", "柠檬水", "矿泉水",
+    "奶昔", "椰汁", "养乐多", "气泡水", "汽水", "豆奶", "豆浆", "酸梅汤", "冰粉",
+    "茶", "雪糕", "冰淇淋", "棒冰", "蛋糕", "蛋挞", "泡芙", "提拉米苏", "甜甜圈",
+    "布丁", "双皮奶", "杨枝甘露", "凉糕", "糖葫芦", "棉花糖", "棒棒糖", "奶糖",
+    "薯片", "辣条", "薯条", "爆米花", "坚果", "饼干", "果冻", "巧克力", "瓜子",
+    "花生", "话梅", "山楂", "海苔", "牛肉干", "猪肉脯", "豆干", "卤蛋", "蛋卷",
+    "麻花", "沙琪玛", "桃酥", "铜锣烧", "马卡龙", "慕斯", "刨冰", "可颂", "贝果",
+)
+_FRUIT_WORDS = (
+    "苹果", "香蕉", "西瓜", "草莓", "葡萄", "圣女果", "橘子", "橙子", "梨", "桃",
+    "芒果", "荔枝", "龙眼", "菠萝", "猕猴桃", "柚子", "火龙果", "樱桃", "蓝莓",
+    "山竹", "榴莲", "哈密瓜", "香瓜", "石榴", "椰子", "枇杷", "柿子", "李子",
+    "杏", "梅", "甘蔗", "菱角", "水果",
 )
 
 
-def _meal_time_block(food: str, text: str = "") -> str:
-    """现在是上午、要吃的是正餐 → 先别下单，到饭点再说。返回拦下来的理由，放行返回空串。"""
-    name = (food or "").strip()
-    if not name:
-        return ""
-    if "现在" in (text or "") or "马上" in (text or ""):
-        return ""
-    hour = time.localtime().tm_hour
-    if not (5 <= hour <= 10):
-        return ""
-    if not any(w in name for w in _MAIN_DISH_WORDS):
-        return ""
-    return (f"现在是上午 {hour} 点，{name} 是中午吃的，等 11 点以后再点；"
-            f"先把想吃的记着，别这么早下单。")
+def is_cookable(name: str) -> bool:
+    """是不是一道能点生的、拿回来自己煮的菜。
+
+    默认算菜；饮料、零食、甜品、水果、猫粮不算。
+    """
+    n = (name or "").strip()
+    if not n or is_cat_food(n):
+        return False
+    if n in ("可乐鸡翅", "茶叶蛋"):
+        return True
+    if any(w in n for w in _NOT_RAW_WORDS):
+        return False
+    if any(w in n for w in _FRUIT_WORDS):
+        return False
+    return True
 
 
 def _safe_color(value, fallback):
@@ -1070,7 +1516,7 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.50")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.76")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -1180,8 +1626,17 @@ class FishLife(Star):
         s.setdefault("joy", INITIAL_JOY)
         s.setdefault("joy_at", time.time())
         s.setdefault("play", None)
+        s.setdefault("furniture", {})
+        s.setdefault("furniture_pieces", None)
+        s.setdefault("comfort", INITIAL_COMFORT)
+        s.setdefault("broken_furniture", [])
         s.setdefault("flower", None)
+        s.setdefault("flower_remind", "")
         s.setdefault("avatar", None)
+        s.setdefault("gift_auto", None)
+        s.setdefault("weather", None)
+        s.setdefault("last_talk", 0)
+        s.setdefault("last_talk_text", "")
         self._ensure_toys(s)
         coins = max(0, int(s.get("coins", 0) or 0))
         from_owner = max(0, min(int(s.get("fish_from_owner", 0) or 0), coins))
@@ -1287,7 +1742,8 @@ class FishLife(Star):
 
         返回 (玩了几次后剩多少, 这次涨了多少开心)；玩不了返回 None。
         """
-        item = TOY_INDEX.get(toy)
+        item = TOY_INDEX.get(toy) or next(
+            (i for i in festival_toys() if i["name"] == toy), None)
         if not item:
             return None
         entry = s.setdefault("toys", {}).setdefault(toy, {"uses": 0, "max": 0})
@@ -1310,7 +1766,8 @@ class FishLife(Star):
         return (was or {}).get("toy", "")
 
     def _buy_toy(self, s, toy, payer="fish"):
-        item = TOY_INDEX.get(toy)
+        item = TOY_INDEX.get(toy) or next(
+            (i for i in festival_toys() if i["name"] == toy), None)
         if not item:
             return False, "店里没有这样玩具。"
         price = int(item["price"])
@@ -1406,6 +1863,228 @@ class FishLife(Star):
             elif k in ("hair_color", "cloth", "skin"):
                 av[k] = _safe_color(v, AVATAR_DEFAULTS[k])
         return av
+
+    # ---------- 家具 / 舒服值 ----------
+    @staticmethod
+    def _furniture_item(name):
+        return FURNITURE_INDEX.get(name) or next(
+            (f for f in festival_furniture() if f["name"] == name), None)
+
+    @staticmethod
+    def _furniture_life_hours(name):
+        """这件家具能用多久（小时）：便宜的坏得快，贵的耐用。"""
+        item = FishLife._furniture_item(name)
+        price = int(item["price"]) if item else 10
+        days = FURNITURE_LIFE_DAYS_BASE + price * FURNITURE_LIFE_DAYS_RATE
+        return round(days * 24, 1)
+
+    def _ensure_furniture(self, s):
+        """把旧的「名字→件数」迁成一件一条的家具记录（带耐用度）。"""
+        if not isinstance(s.get("furniture_pieces"), list):
+            pieces = []
+            now = time.time()
+            for name, cnt in (s.get("furniture") or {}).items():
+                try:
+                    n = int(cnt)
+                except (TypeError, ValueError):
+                    n = 0
+                life = self._furniture_life_hours(str(name))
+                for _ in range(max(0, n)):
+                    pieces.append({"name": str(name), "left": life, "max": life, "at": now})
+            s["furniture_pieces"] = pieces
+        s.setdefault("broken_furniture", [])
+
+    def _remove_furniture_piece(self, s, name):
+        """拿掉一件家具（卖掉、换掉），返回被拿掉的那件。"""
+        self._ensure_furniture(s)
+        pieces = s.get("furniture_pieces") or []
+        cands = [p for p in pieces if p.get("name") == name]
+        if not cands:
+            return None
+        worst = min(cands, key=lambda p: float(p.get("left", 0) or 0))
+        pieces.remove(worst)
+        return worst
+
+    def _add_furniture_piece(self, s, name):
+        self._ensure_furniture(s)
+        life = self._furniture_life_hours(name)
+        piece = {"name": name, "left": life, "max": life, "at": time.time()}
+        s.setdefault("furniture_pieces", []).append(piece)
+        return piece
+
+    def _refresh_furniture(self, s, now=None):
+        """按时间磨家具：磨到 0 就坏，坏一件舒服值掉一件。返回这一轮坏掉的。"""
+        now = time.time() if now is None else now
+        self._ensure_furniture(s)
+        broken = []
+        keep = []
+        for p in s.get("furniture_pieces") or []:
+            if not isinstance(p, dict):
+                continue
+            name = str(p.get("name") or "")
+            item = self._furniture_item(name)
+            if not item:
+                continue
+            maxh = float(p.get("max") or self._furniture_life_hours(name) or 1)
+            left = float(p.get("left", maxh) or 0)
+            at = float(p.get("at", now) or now)
+            if now > at:
+                left -= (now - at) / 3600.0
+            left = max(0.0, left)
+            p["left"] = left
+            p["max"] = maxh
+            p["at"] = now
+            if left <= 0:
+                broken.append(name)
+                continue
+            keep.append(p)
+        s["furniture_pieces"] = keep
+
+        counts = {}
+        comfort = 0.0
+        for p in keep:
+            name = p["name"]
+            item = self._furniture_item(name)
+            if not item:
+                continue
+            counts[name] = counts.get(name, 0) + 1
+            frac = max(0.0, min(1.0, float(p["left"]) / max(1.0, float(p["max"]))))
+            comfort += int(item["comfort"]) * frac
+        s["furniture"] = counts
+        s["comfort"] = min(100, int(round(comfort)))
+        if broken:
+            recent = [x for x in (s.get("broken_furniture") or [])
+                      if isinstance(x, dict) and now - float(x.get("at", 0) or 0) <= 86400]
+            for name in broken:
+                recent.append({"name": name, "at": now})
+            s["broken_furniture"] = recent[-30:]
+        return broken
+
+    def _comfort_now(self, s):
+        """舒服值 = 屋里每件家具的舒服值 × 它还剩多少耐用；坏一件就少一件。"""
+        self._refresh_furniture(s)
+        return max(0, min(100, int(s.get("comfort", INITIAL_COMFORT) or 0)))
+
+    def _sell_furniture(self, s, name):
+        """不喜欢了卖掉一件：按六折退钱，舒服值跟着减掉那件。"""
+        item = self._furniture_item(name)
+        if not item:
+            return False, "没有这件家具。", 0
+        before = self._comfort_now(s)
+        if not self._remove_furniture_piece(s, name):
+            return False, f"手上没有{name}。", 0
+        back = resale_price(name)
+        self._add_fish(s, back, "self", f"卖{name}")
+        after = self._comfort_now(s)
+        room = s.get("furniture") or {}
+        if not room.get(name):
+            (s.get("placement") or {}).pop(name, None)
+        return True, f"把{name}卖了，退回 {back} 币，舒服 -{max(0, before - after)}。", back
+
+    def _swap_furniture(self, s, old, new):
+        """置换：旧家具六折抵给店里，补差价换新的；不够就说差多少。"""
+        self._ensure_furniture(s)
+        a = self._furniture_item(old)
+        b = self._furniture_item(new)
+        if not a or not b:
+            return False, "店里没有这件家具。", 0
+        if not any(p.get("name") == old for p in (s.get("furniture_pieces") or [])):
+            return False, f"手上没有{old}，换不了。", 0
+        credit = resale_price(old)
+        need = max(0, int(b["price"]) - credit)
+        if int(s.get("coins", 0)) < need:
+            return False, (f"换{b['name']}要补 {need} 币（{old}抵 {credit}），"
+                           f"兜里只有 {s.get('coins', 0)}。"), need
+        self._remove_furniture_piece(s, old)
+        price = int(b["price"])
+        if price > credit:
+            self._spend_fish(s, price - credit, f"家具补差：{new}")
+        elif credit > price:
+            self._add_fish(s, credit - price, "self", f"家具置换退差：{new}")
+        self._add_furniture_piece(s, new)
+        after = self._comfort_now(s)
+        tail = f"补了 {price - credit} 币" if price > credit else f"还多退 {credit - price} 币"
+        return True, (f"把{old}换成{new}了（{old}抵 {credit}，{tail}），"
+                      f"舒服 {after}/100。"), price
+
+    def _buy_furniture(self, s, name, where=""):
+        """买一件家具：从她自己的币里扣，舒服值按这件家具的耐用度算。
+
+        买完放哪儿、怎么摆，是她自己的事，插件只管记「有这件」；
+        她愿意说位置就顺手记下来，不说也不催。
+        """
+        item = self._furniture_item(name)
+        if not item:
+            return False, "店里没有这件家具。", None
+        price = int(item["price"])
+        if int(s.get("coins", 0)) < price:
+            return False, f"买不起：{name} 要 {price} 币，兜里只有 {s.get('coins', 0)}。", item
+        before = self._comfort_now(s)
+        self._spend_fish(s, price, f"家具：{name}")
+        self._add_furniture_piece(s, name)
+        note = str(where or "").strip()[:40]
+        if note:
+            s.setdefault("placement", {})[name] = note
+        after = self._comfort_now(s)
+        gain = max(0, after - before)
+        life_days = round(self._furniture_life_hours(name) / 24.0, 1)
+        tail = f"，她自己摆在了{note}" if note else "，放哪儿她说了算"
+        return (True,
+                f"买到了{name}（{price} 币），舒服 +{gain}（现在 {after}/100），"
+                f"大约能用 {life_days} 天{tail}。", item)
+
+    # ---------- 主人多久没说话了 ----------
+    def _idle_now(self, s):
+        last = float(s.get("last_talk", 0) or 0)
+        if last <= 0:
+            return {"minutes": 0, "text": "", "level": 0}
+        mins = max(0, int((time.time() - last) / 60))
+        if mins < 8:
+            return {"minutes": mins, "text": "", "level": 0}
+        if mins < 30:
+            text = f"主人已经 {mins} 分钟没说话了。"
+            level = 1
+        elif mins < 90:
+            text = f"主人已经 {mins} 分钟没说话了。"
+            level = 2
+        elif mins < 240:
+            text = f"主人已经 {mins // 60} 小时 {mins % 60} 分没说话了，她有点闷。"
+            level = 3
+        else:
+            text = f"主人已经 {mins // 60} 小时没说话了，她既有点生气又有点担心。"
+            level = 4
+        return {"minutes": mins, "text": text, "level": level}
+
+    def _touch_talk(self, s, text: str):
+        """主人一说话就记一下；同一条消息重复进入不刷新。"""
+        if not text:
+            return
+        now = time.time()
+        if s.get("last_talk_text") == text and now - float(s.get("last_talk", 0) or 0) < 120:
+            return
+        s["last_talk"] = now
+        s["last_talk_text"] = text[:120]
+
+    # ---------- 时间 ----------
+    def _clock_text(self) -> str:
+        """现在几点：日期、星期、时间。饭点不预测，吃不吃她自己定。"""
+        lt = time.localtime()
+        week = "一二三四五六日"[lt.tm_wday]
+        return (f"现在是 {lt.tm_year}年{lt.tm_mon}月{lt.tm_mday}日 星期{week} "
+                f"{time.strftime('%H:%M', lt)}")
+
+    # ---------- 天气 ----------
+    def _weather_now(self, s):
+        day = _today()
+        w = s.get("weather")
+        if not isinstance(w, dict) or w.get("date") != day:
+            w = make_weather(day)
+            s["weather"] = w
+        w = dict(w)
+        w["now"] = now_temp(w)
+        w["month"] = int(day[5:7])
+        w["day"] = int(day[8:10])
+        return w
 
     # ---------- 结算 ----------
     def _satiety_now(self, s):
@@ -1593,6 +2272,16 @@ class FishLife(Star):
             return "slow" if sat >= 65 else "medium"
         return "normal"
 
+    def _start_cooking(self, o, now=None):
+        """开始煮一份生鲜外卖，返回要煮几分钟。"""
+        now = time.time() if now is None else now
+        mins = max(2, int(round(eat_minutes(o.get("food", "")) * 0.6)))
+        o["cooking"] = True
+        o["cook_started"] = now
+        o["cook_ready"] = now + mins * 60
+        o["cook_minutes"] = mins
+        return mins
+
     def _start_eating(self, o, now=None):
         """让一份已经拿到手的外卖开始吃，返回按当前速度算出的分钟数。"""
         now = time.time() if now is None else now
@@ -1620,6 +2309,8 @@ class FishLife(Star):
             events.append(f"（今天的 {allowance} 币到账了，手上 {s['coins']}）")
 
         now = time.time()
+        for _broken in self._refresh_furniture(s, now):
+            events.append(f"「{_broken}」用坏了，舒服值掉了")
         for o in s["orders"]:
             if o.get("done"):
                 continue
@@ -1661,9 +2352,18 @@ class FishLife(Star):
                     o["picked_at"] = now
                     o["auto_eat_at"] = now + AUTO_EAT_MINUTES * 60
                     events.append(f"她自己把「{o['food']}」拿回来了")
-            # 自己开吃
+            # 煮生鲜
+            if o.get("cooking") and now >= float(o.get("cook_ready", now)):
+                o["cooking"] = False
+                o["cooked"] = True
+                o["cooked_at"] = now
+                o["auto_eat_at"] = now + AUTO_EAT_MINUTES * 60
+                events.append(f"「{o['food']}」煮好了，等会儿自己吃")
+            # 自己开吃（生的没煮不能吃）
             if o.get("picked") and not o.get("eating"):
-                if now >= float(o.get("auto_eat_at", now)):
+                if o.get("raw") and not o.get("cooked"):
+                    pass
+                elif now >= float(o.get("auto_eat_at", now)):
                     mins = self._start_eating(o, now)
                     events.append(f"她开始吃「{o['food']}」，约 {mins} 分钟")
         for o in self._advance_eating(s, now):
@@ -1684,17 +2384,6 @@ class FishLife(Star):
         if sat < 95:
             return "饱了", ["（尾巴轻轻摇）", "（懒懒地趴着）"]
         return "撑得不想动", ["（摊着）", "（尾巴都不想抬）"]
-
-    def _bar(self, s):
-        mood, acts = self._mood(s)
-        return f"{random.choice(acts)}{mood}，身上 {s['coins']} 币"
-
-    def _coins_line(self, s):
-        return random.choice([
-            f"（摸了摸口袋）{s['coins']} 币。",
-            f"身上就 {s['coins']} 币。",
-            f"（数了数）{s['coins']} 币，还能撑几顿。",
-        ])
 
     def _pending(self, s):
         return [o for o in s["orders"] if not o.get("done")]
@@ -1732,13 +2421,20 @@ class FishLife(Star):
                 elif o.get("eating"):
                     left = max(1, round((float(o.get("eat_ready", now)) - now) / 60))
                     parts.append(f"正在吃：{o['food']}（还要约 {left} 分钟）")
+                elif o.get("cooking"):
+                    left = max(1, round((float(o.get("cook_ready", now)) - now) / 60))
+                    parts.append(f"正在煮：{o['food']}（还要约 {left} 分钟）")
+                elif o.get("picked") and o.get("raw") and not o.get("cooked"):
+                    parts.append(f"拿到了生的：{o['food']}（{who}，要自己煮）")
                 elif o.get("picked"):
                     parts.append(f"拿到了：{o['food']}（{who}，准备吃）")
                 elif o.get("arrived"):
-                    parts.append(f"到了：{o['food']}（{who}，马上自己去拿）")
+                    raw_note = "，生的要自己煮" if o.get("raw") else ""
+                    parts.append(f"到了：{o['food']}（{who}{raw_note}，马上自己去拿）")
                 else:
                     left = max(1, round((o["eta"] - now) / 60))
-                    parts.append(f"在路上：{o['food']}（{who}，约 {left} 分钟）")
+                    raw_note = "，生的" if o.get("raw") else ""
+                    parts.append(f"在路上：{o['food']}（{who}{raw_note}，约 {left} 分钟）")
             tail = "；外卖：" + "、".join(parts)
         else:
             tail = "；外卖：无"
@@ -1748,7 +2444,7 @@ class FishLife(Star):
             extra = f"；正在玩 {play.get('toy')}"
         return (
             f"币 {s['coins']}；饱腹 {self._satiety_now(s)}/100；"
-            f"开心 {self._joy_now(s)}/100{extra}{tail}"
+            f"开心 {self._joy_now(s)}/100；舒服 {self._comfort_now(s)}/100{extra}{tail}"
         )
 
     @on_llm_request()
@@ -1765,6 +2461,26 @@ class FishLife(Star):
             self._tick(s)
             lines = []
             now = time.time()
+            # 主人说「给你红包 50」这种，钱直接到账，不用等模型再调 topup。
+            if event is not None:
+                try:
+                    text = _message_text(event)
+                    sid = await _sender_id(event)
+                    if sid in self.owner_ids and text:
+                        ok, amount = _explicit_gift(text)
+                        key = f"{_today()}|{text.strip()[:60]}"
+                        seen = s.get("gift_auto") or {}
+                        if ok and amount and seen.get("key") != key:
+                            done, why = self._gift(s, amount, "主人给的红包")
+                            if done:
+                                s["gift_auto"] = {"key": key, "amount": int(amount), "at": time.time()}
+                                lines.append(
+                                    f"主人给了 {amount} 币红包，已经到账，余额 {s['coins']}；"
+                                    f"记得道谢，别再说没钱。"
+                                )
+                except Exception:
+                    pass
+
             # 主人说「算我请的 / 记账」时，直接把她已经付掉的那单改成主人付。
             if event is not None:
                 try:
@@ -1804,17 +2520,35 @@ class FishLife(Star):
                         f"还要约 {left} 分钟，饱腹 {self._satiety_now(s)}/100；"
                         f"没吃完就别说吃完了，也别再调 eat。"
                     )
-                elif o.get("picked"):
-                    left = max(1, round((float(o.get("auto_eat_at", now)) - now) / 60))
+                elif o.get("cooking"):
+                    left = max(1, round((float(o.get("cook_ready", now)) - now) / 60))
                     lines.append(
-                        f"「{o.get('food')}」（{self._payer_label(o)}）她已经自己拿回来了，"
-                        f"约 {left} 分钟后自己开吃，不用调 pickup，也别说是主人拿的。"
+                        f"生的「{o.get('food')}」正在煮，还要约 {left} 分钟，"
+                        f"煮好才能吃；现在别调 eat。"
                     )
+                elif o.get("picked") and o.get("raw") and not o.get("cooked"):
+                    lines.append(
+                        f"「{o.get('food')}」是生的（{self._payer_label(o)}），她已经拿回来了，"
+                        f"得自己煮（cook），不能直接吃。"
+                    )
+                elif o.get("picked"):
+                    if o.get("raw") and o.get("cooked"):
+                        lines.append(
+                            f"「{o.get('food')}」已经煮好了（{self._payer_label(o)}），"
+                            f"等会儿自己吃，不用再调 cook。"
+                        )
+                    else:
+                        left = max(1, round((float(o.get("auto_eat_at", now)) - now) / 60))
+                        lines.append(
+                            f"「{o.get('food')}」（{self._payer_label(o)}）她已经自己拿回来了，"
+                            f"约 {left} 分钟后自己开吃，不用调 pickup，也别说是主人拿的。"
+                        )
                 elif o.get("arrived"):
                     left = max(1, round((float(o.get("auto_pick_at", now)) - now) / 60))
+                    raw_note = "送到的是生的，拿回来要自己煮。" if o.get("raw") else ""
                     lines.append(
                         f"「{o.get('food')}」（{self._payer_label(o)}）已经送到，"
-                        f"约 {left} 分钟后她自己会去拿，不用调 pickup。"
+                        f"约 {left} 分钟后她自己会去拿，不用调 pickup。{raw_note}"
                     )
                 else:
                     left = max(0, round((float(o.get("eta", now)) - now) / 60))
@@ -1835,14 +2569,15 @@ class FishLife(Star):
                     f"想玩多久她自己定，玩够了调 stop_play，别再重复调 play_toy。"
                 )
 
+            # 花每天只提一次，别每轮都念「还没浇水」「窗台空着」——那会让她翻来覆去说花。
             fl = self._flower_now(s)
-            if fl and not fl["bloomed"] and not fl["watered_today"]:
+            if (fl and not fl["bloomed"] and not fl["watered_today"]
+                    and s.get("flower_remind") != _today()):
                 lines.append(
                     f"窗台的{fl['type']}今天还没浇水（{fl['waters']}/{fl['need']}），"
                     f"想浇就自己调 water_flower。"
                 )
-            elif not fl and int(s.get("coins", 0)) >= 6:
-                lines.append("窗台还空着，想种花可以自己买种子种（plant_flower）。")
+                s["flower_remind"] = _today()
 
             # 刚吃完的一顿也要告诉她，不然订单消失后她不知道自己吃过了。
             if not lines:
@@ -1856,20 +2591,59 @@ class FishLife(Star):
                             f"饱腹 {self._satiety_now(s)}/100；别再说自己没吃。"
                         )
 
+            # 先看「上一次说话到现在过了多久」，再看这条消息——顺序反了就一直觉得刚聊过。
+            idle = self._idle_now(s)
+            s["idle_snapshot"] = idle
+            if event is not None:
+                try:
+                    _sid = await _sender_id(event)
+                    _txt = _message_text(event)
+                    if _sid in self.owner_ids and _txt:
+                        self._touch_talk(s, _txt)
+                except Exception:
+                    pass
+            if idle["text"]:
+                tone = ""
+                if idle["level"] >= 3:
+                    tone = ("可以生闷气、撒个娇让他哄，但别真闹——鱼的心是什么样就什么样，"
+                            "别让这点气把心里的好感改了；气一会儿自己消。")
+                elif idle["level"] == 2:
+                    tone = "可以念叨一句他好久没来了，但别当真生气。"
+                else:
+                    tone = "随口撒个娇就好。"
+                lines.append(idle["text"] + tone)
+
+            wx = self._weather_now(s)
+            lines.append(
+                f"【天气】{wx['season']}天，{wx['kind']}，"
+                f"{wx['low']}～{wx['high']}℃，现在 {wx['now']}℃。"
+            )
+
+            fest = festival_today()
+            if fest:
+                extra = ""
+                if "春节" in fest["name"]:
+                    extra = "可以给主人拜年、讨个红包。"
+                lines.append(f"今天是{fest['name']}，{('；'.join(fest.get('acts') or []))}。{extra}")
+
+            recent_broken = [x for x in (s.get("broken_furniture") or [])
+                             if isinstance(x, dict) and now - float(x.get("at", 0) or 0) <= 600]
+            if recent_broken:
+                names = "、".join(dict.fromkeys(str(x.get("name", "")) for x in recent_broken))
+                lines.append(f"「{names}」用坏了，舒服值现在是 {self._comfort_now(s)}/100。")
+
+            # 家具/舒服值不每轮塞进提示词——天天带着家具数说话，她会翻来覆去提家具；
+            # 只有家具坏了这种事件才提一句，平时要问她可以调 furniture_status / life_status。
             # 称呼一直挂着，但只留一行；谁付钱这条只在有外卖/刚吃完时贴，
             # 免得跟外卖无关的聊天里也塞一大段、白占 token。
             legend = "【称呼】主人=用户，小鱼=你：主人说「你」是叫你，你说「你」是叫主人。"
-            clock = f"【时间】现在 {time.strftime('%H:%M')}（{'上午' if time.localtime().tm_hour < 11 else '下午'}）。"
+            clock = "【时间】" + self._clock_text() + "。"
             payer_rule = (
                 "主人主动说「我请 / 我给你点 / 点份 / 点个 / 来份」，"
                 "或应下「行，点份…」时，这单算主人请；"
                 "主人说「你自己点 / 花你自己的钱 / 算你请」时，花小鱼自己的钱。"
             )
-            meal_rule = (
-                "11 点前别把中午的正餐点回来——那时候说「中午吃火锅」只是计划，"
-                "先记着，到饭点再点；点心、饮料、早饭随时可以。"
-            )
-            notes = "【外卖提醒】" + clock + legend + payer_rule + meal_rule
+            notes = "【外卖提醒】" + clock + legend + payer_rule
             if lines:
                 notes += " " + " ".join(lines)
             # 动态内容（时间、倒计时、本轮订单）作为临时内容部件挂在请求上，
@@ -1881,9 +2655,14 @@ class FishLife(Star):
             pass
 
     @llm_tool(name="order_food")
-    async def t_order(self, event: AstrMessageEvent, food: str = "", ingredients: str = "", payer: str = ""):
+    async def t_order(self, event: AstrMessageEvent, food: str = "", ingredients: str = "",
+                      payer: str = "", raw: bool = False):
         """用币点外卖。默认花她自己的钱；主人说「我请客」「我给你点」「我付」时，
         payer 填 owner，从主人钱包扣，别花她的钱。
+
+        外卖有两种：默认是送做好的，拿到就能吃；raw=True 是生的，送到后要自己煮（cook）才能吃，
+        价格按七折算。只有菜能点生的（饭、面、菜、肉、鱼、火锅、烤串……）；
+        奶茶、饮料、零食、甜品只能点做好的。
 
         送到后她会自己拿、自己吃；pickup / eat 只用来手动催。
 
@@ -1899,13 +2678,13 @@ class FishLife(Star):
 
         如果提示买不起，就把差额说出来跟主人撒娇，别自己降价、别假装点成功。
 
-        上午（11 点前）别点中午的正餐（饭、面、烤肉、火锅这些）：那时候说了「中午吃」
-        只是计划，先记着，到饭点再点；插件会拦住提前下单。
+        想吃就点，不吃也行；几点吃她自己定，插件不卡饭点。
 
         Args:
             food(string): 想吃的，比如 炸鸡、牛肉面、麻辣烫、火锅
             ingredients(string): 火锅/麻辣烫的食材，用「、」隔开
             payer(string): 谁付钱。主人请客填 owner，她自己买填 fish
+            raw(boolean): 要不要生的自己煮。true=生的，false=送做好的
         """
         s = self.state
         self._tick(s)
@@ -1933,11 +2712,10 @@ class FishLife(Star):
             name = custom_name(base, picked)
         else:
             price, gain = lookup(name)
-        # 上午不到饭点，中午的正餐别提前买；到点再说。
-        blocked = _meal_time_block(name, text)
-        if blocked:
-            self._persist_state()
-            return blocked
+        # 奶茶、饮料、零食这些不用自己做：就算说要生的，也按做好的送。
+        raw = bool(raw) and not for_cat and is_cookable(name)
+        if raw:
+            price = max(1, int(round(price * RAW_RATE)))
         if want_owner:
             if int(s.get("owner_coins", 0)) < price:
                 self._persist_state()
@@ -1962,15 +2740,17 @@ class FishLife(Star):
             "for_cat": for_cat,
             "ingredients": picked,
             "custom_base": base or "",
+            "raw": raw,
         }
         s["orders"].append(order)
         self._schedule_delivery(order)
         self._persist_state()
         who = "给米的" if for_cat else ("主人请的" if paid_by == "owner" else "你自己买的")
         balance = s["owner_coins"] if paid_by == "owner" else s["coins"]
+        tail = "，是生的，到了要自己煮（cook）" if raw else ""
         return (
             f"已下单：{name}（{who}），{price} 币，余额 {balance}，"
-            f"约 {DELIVERY_MINUTES} 分钟后送达"
+            f"约 {DELIVERY_MINUTES} 分钟后送达{tail}"
         )
 
     @llm_tool(name="owner_pay_back")
@@ -2008,6 +2788,10 @@ class FishLife(Star):
                     o["auto_feed_at"] = time.time() + AUTO_EAT_MINUTES * 60
                     self._persist_state()
                     return f"拿到了给米的：{o['food']}。过一会儿喂米。"
+                if o.get("raw") and not o.get("cooked"):
+                    self._persist_state()
+                    return (f"拿到了生的「{o['food']}」（{self._payer_label(o)}）。"
+                            f"得自己煮，调 cook。")
                 o["auto_eat_at"] = time.time() + AUTO_EAT_MINUTES * 60
                 self._persist_state()
                 return f"拿到了：{o['food']}（{self._payer_label(o)}）。过一会儿自己吃。"
@@ -2020,6 +2804,11 @@ class FishLife(Star):
             if o.get("picked") and not o.get("done"):
                 if o.get("for_cat"):
                     return f"已经拿到了给米的：{o['food']}，过一会儿喂米。"
+                if o.get("cooking"):
+                    left = max(1, round((float(o.get("cook_ready", 0)) - time.time()) / 60))
+                    return f"「{o['food']}」正在煮，还要约 {left} 分钟。"
+                if o.get("raw") and not o.get("cooked"):
+                    return f"已经拿到了生的「{o['food']}」，得先煮（调用 cook）。"
                 return f"已经拿到了：{o['food']}（{self._payer_label(o)}），吃吧（调用 eat）。"
         p = [o for o in s["orders"] if not o.get("arrived") and not o.get("done")]
         if p:
@@ -2033,6 +2822,44 @@ class FishLife(Star):
     async def t_deliver(self, event: AstrMessageEvent):
         """旧名字，等同 pickup：去看看/去拿外卖，不会直接吃掉。拿到后要再调 eat。"""
         return await self.t_pickup(event)
+
+    @llm_tool(name="cook")
+    async def t_cook(self, event: AstrMessageEvent, food: str = ""):
+        """把拿到手的生鲜外卖煮一下：煮好还要等一会儿才吃，煮的时间看食材。
+
+        只有生鲜（raw）的单子需要这一步；已经做好的不用煮。
+        """
+        s = self.state
+        self._tick(s)
+        if food:
+            for o in s["orders"]:
+                if (o.get("cooking") and not o.get("done") and food in o.get("food", "")):
+                    left = max(1, round((float(o.get("cook_ready", 0)) - time.time()) / 60))
+                    self._persist_state()
+                    return f"「{o['food']}」正在煮，大约还要 {left} 分钟。"
+        target = None
+        for o in s["orders"]:
+            if (o.get("picked") and o.get("raw") and not o.get("cooked")
+                    and not o.get("cooking") and not o.get("done")
+                    and not o.get("for_cat")
+                    and (not food or food in o.get("food", ""))):
+                target = o
+                break
+        if target is None:
+            for o in s["orders"]:
+                if o.get("raw") and not o.get("done") and not o.get("picked"):
+                    self._persist_state()
+                    return "生鲜还没拿到手，送到后先去拿（pickup），拿到再煮。"
+            for o in s["orders"]:
+                if o.get("raw") and o.get("cooked") and not o.get("eating") and not o.get("done"):
+                    self._persist_state()
+                    return f"「{o['food']}」已经煮好了，直接调 eat 就行。"
+            self._persist_state()
+            return "手上没有需要煮的生鲜外卖。"
+        mins = self._start_cooking(target)
+        self._persist_state()
+        return (f"开始煮「{target['food']}」，大约 {mins} 分钟；煮好会自己端来吃，"
+                f"现在别急着调 eat。")
 
     @llm_tool(name="eat")
     async def t_eat(self, event: AstrMessageEvent):
@@ -2062,6 +2889,16 @@ class FishLife(Star):
             if o.get("for_cat") and o.get("picked") and not o.get("done"):
                 self._persist_state()
                 return "这是给米的，不是给你吃的，过一会儿会喂米。"
+        for o in s["orders"]:
+            if o.get("cooking") and not o.get("done"):
+                left = max(1, round((float(o.get("cook_ready", 0)) - time.time()) / 60))
+                self._persist_state()
+                return f"「{o['food']}」还在煮，大约还要 {left} 分钟，煮好才能吃。"
+        for o in s["orders"]:
+            if (o.get("picked") and o.get("raw") and not o.get("cooked")
+                    and not o.get("done") and not o.get("for_cat")):
+                self._persist_state()
+                return f"「{o['food']}」还是生的，得先煮（调用 cook），不能直接吃。"
         target = None
         for o in s["orders"]:
             if o.get("picked") and not o.get("done") and not o.get("for_cat"):
@@ -2094,6 +2931,10 @@ class FishLife(Star):
             return ("币只能主人给。" if sid else "认不出你是谁，币给不了。")
         text = _message_text(event)
         allowed, said = _explicit_gift(text)
+        key = f"{_today()}|{text.strip()[:60]}"
+        auto = (self.state or {}).get("gift_auto") or {}
+        if auto.get("key") == key:
+            return f"主人这 {auto.get('amount', 0)} 币已经自动到账了，别再记一遍。"
         if not allowed:
             return ("主人这条消息没说要给你钱，不能自己拨。"
                     "他说「给你买」也不算发钱；等他说「给你 X 币」「转你 X」再调 topup。")
@@ -2321,6 +3162,156 @@ class FishLife(Star):
             return "现在没在玩。"
         return f"把「{name}」收起来了，开心 {self._joy_now(s)}/100。"
 
+    # ---------- 节日 ----------
+    @llm_tool(name="festival_status")
+    async def t_festival_status(self, event: AstrMessageEvent):
+        """今天是什么节日、该干什么、有什么节日限定能吃能买。"""
+        s = self.state
+        self._tick(s)
+        f = festival_today()
+        self._persist_state()
+        if not f:
+            return f"今天不是节日，就是普通的一天（{time.strftime('%m月%d日')}）。"
+        acts = "、".join(f.get("acts") or [])
+        foods = "、".join(f"{x[0]} {lookup(x[0])[0]}币" for x in _festival_goods("food"))
+        furns = "、".join(f"{x[0]} {x[1]}币" for x in _festival_goods("furniture"))
+        toys = "、".join(f"{x[0]} {x[1]}币" for x in _festival_goods("toys"))
+        parts = [f"今天是{f['name']}。该做的：{acts}。"]
+        if foods:
+            parts.append(f"能吃：{foods}。")
+        if furns:
+            parts.append(f"能摆：{furns}。")
+        if toys:
+            parts.append(f"能玩：{toys}。")
+        if "春节" in f["name"]:
+            parts.append("可以给主人拜年说吉祥话，也可以大大方方讨个红包。")
+        return "".join(parts)
+
+    @llm_tool(name="time_sense")
+    async def t_time_sense(self, event: AstrMessageEvent):
+        """主人多久没说话了；闷归闷，别跟心里的好感打架。"""
+        s = self.state
+        self._tick(s)
+        idle = s.get("idle_snapshot") or self._idle_now(s)
+        self._persist_state()
+        if not idle["text"]:
+            return "主人刚才还在说话，不用惦记。"
+        return (idle["text"] +
+                "可以生闷气或撒娇让他哄，但情绪别跟心里的好感冲突，气一会儿就自己消。")
+
+    @llm_tool(name="time_now")
+    async def t_time_now(self, event: AstrMessageEvent):
+        """现在几点、星期几、上午还是晚上。想知道时间就调，别自己编。"""
+        s = self.state
+        self._tick(s)
+        self._persist_state()
+        return self._clock_text()
+
+    @llm_tool(name="weather_status")
+    async def t_weather_status(self, event: AstrMessageEvent):
+        """今天几号、什么季节、什么天气、现在多少度。
+
+        下雨下雪天出门不方便，可以自己提一句；要不要带伞、穿厚点都由她自己说。
+        """
+        s = self.state
+        self._tick(s)
+        w = self._weather_now(s)
+        self._persist_state()
+        return (f"今天是{w['month']}月{w['day']}日，{w['season']}天。"
+                f"{w['icon']}{w['kind']}，{w['low']}～{w['high']}℃，现在约 {w['now']}℃。")
+
+    # ---------- 家具 ----------
+    @llm_tool(name="furniture_status")
+    async def t_furniture_status(self, event: AstrMessageEvent):
+        """看看房间：舒服值多少、有哪些家具、还缺什么。"""
+        s = self.state
+        self._tick(s)
+        room = s.get("furniture") or {}
+        pieces = s.get("furniture_pieces") or []
+        have = []
+        for n, c in room.items():
+            if int(c or 0) <= 0:
+                continue
+            lefts = [float(p.get("left", 0) or 0) for p in pieces if p.get("name") == n]
+            left_days = round((sum(lefts) / len(lefts)) / 24.0, 1) if lefts else 0
+            have.append(f"{n}×{c}（还剩约 {left_days} 天）")
+        self._persist_state()
+        spot = s.get("placement") or {}
+        named = [f"{n}（{spot[n]}）" for n, _ in room.items() if spot.get(n)]
+        extra = ("；她自己说过放哪：" + "、".join(named)) if named else ""
+        grouped = []
+        for where in ("客厅", "卧室", "厨房", "浴室", "装饰", "娱乐"):
+            line = "、".join(
+                f"{f['name']}{f['price']}"
+                for f in FURNITURE
+                if f.get("room") == where and int(room.get(f["name"], 0) or 0) == 0
+            )
+            if line:
+                grouped.append(f"{where}：{line}")
+        shop = "；".join(grouped)[:280]
+        return (f"舒服 {self._comfort_now(s)}/100；兜里 {s.get('coins', 0)} 币；手上有：" +
+                ("、".join(have) if have else "还没有") +
+                (f"；没买过的（价格）：{shop}" if shop else "；全都买过了") + extra)
+
+    @llm_tool(name="buy_furniture")
+    async def t_buy_furniture(self, event: AstrMessageEvent, furniture: str = "",
+                              where: str = ""):
+        """自己买一件家具，钱从她自己的币里扣，舒服值立刻涨。
+
+        买完放哪儿、怎么摆都由她自己定，插件不规定；想说自己摆在哪就填 where，
+        不想说就留空，不用解释、也不用先问主人。
+
+        Args:
+            furniture(string): 家具名，比如 懒人沙发、台灯、小地毯、书架、投影仪
+            where(string): 她自己说的摆放位置，可空，比如「窗边」「床头」
+        """
+        s = self.state
+        self._tick(s)
+        item = lookup_furniture(furniture)
+        if not item:
+            self._persist_state()
+            return ("没有这件家具。店里有的：" +
+                    "、".join(f"{f['name']}（{f['price']} 币）" for f in FURNITURE))
+        ok, msg, item = self._buy_furniture(s, item["name"], where)
+        self._persist_state()
+        return msg
+
+    @llm_tool(name="sell_furniture")
+    async def t_sell_furniture(self, event: AstrMessageEvent, furniture: str = ""):
+        """不喜欢这件了就卖掉，按原价六折退钱，舒服值跟着减。
+
+        Args:
+            furniture(string): 家具名
+        """
+        s = self.state
+        self._tick(s)
+        item = lookup_furniture(furniture)
+        if not item:
+            self._persist_state()
+            return "没有这件家具。"
+        ok, msg, _ = self._sell_furniture(s, item["name"])
+        self._persist_state()
+        return msg
+
+    @llm_tool(name="swap_furniture")
+    async def t_swap_furniture(self, event: AstrMessageEvent, old: str = "", new: str = ""):
+        """置换：把不喜欢的家具折给店里，补差价换一件新的。
+
+        Args:
+            old(string): 想换掉的家具
+            new(string): 想换来的家具
+        """
+        s = self.state
+        self._tick(s)
+        a = lookup_furniture(old)
+        b = lookup_furniture(new)
+        if not a or not b:
+            self._persist_state()
+            return "这两件里有店里没有的。"
+        ok, msg, _ = self._swap_furniture(s, a["name"], b["name"])
+        self._persist_state()
+        return msg
+
     # ---------- 花 ----------
     @llm_tool(name="flower_status")
     async def t_flower_status(self, event: AstrMessageEvent):
@@ -2392,6 +3383,38 @@ class FishLife(Star):
             and x.get("source") in ("小鱼花的", "主人请的")
             and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0))) == today
         )
+        def _kind_of(note: str, src: str) -> str:
+            if note.startswith("家具："):
+                return "家具"
+            if note.startswith("玩具："):
+                return "玩具"
+            if note.startswith("花种："):
+                return "花"
+            if src in ("小鱼花的", "主人请的"):
+                return "吃的"
+            return ""
+
+        today_bought = []
+        for x in ledger:
+            if x.get("dir") != "out":
+                continue
+            if time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0))) != today:
+                continue
+            note = str(x.get("note") or "")
+            kind = _kind_of(note, str(x.get("source") or ""))
+            if not kind:
+                continue
+            name = note.split("：", 1)[-1] if "：" in note else note
+            if kind == "吃的":
+                continue
+            today_bought.append({
+                "at": float(x.get("at", 0)),
+                "name": name,
+                "amount": int(x.get("amount", 0)),
+                "kind": kind,
+                "who": str(x.get("who") or ""),
+            })
+
         earned_today = sum(
             int(x.get("amount", 0))
             for x in ledger
@@ -2466,12 +3489,25 @@ class FishLife(Star):
                 status = "正在吃"
                 arrived = True
                 picked = True
+            elif o.get("cooking"):
+                total_cook = max(1.0, float(o.get("cook_ready") or now) - float(o.get("cook_started") or now))
+                left = max(0, int(round(float(o.get("cook_ready") or now) - now)))
+                left_min = max(0, round(left / 60))
+                progress = max(0.0, min(1.0, (now - float(o.get("cook_started") or now)) / total_cook))
+                status = "正在煮"
+                arrived = True
+                picked = True
             elif picked:
-                status = "拿到了 · 等吃"
+                if o.get("raw") and not o.get("cooked"):
+                    status = "拿到了生的 · 等自己煮"
+                elif o.get("raw") and o.get("cooked"):
+                    status = "煮好了 · 等吃"
+                else:
+                    status = "拿到了 · 等吃"
                 progress = 1.0
                 left = 0
             elif arrived:
-                status = "已送到 · 等小鱼拿"
+                status = "已送到 · 生鲜" if o.get("raw") else "已送到 · 等小鱼拿"
                 progress = 1.0
                 left = 0
             elif progress < 0.15:
@@ -2493,6 +3529,9 @@ class FishLife(Star):
                 "left_seconds": left,
                 "progress": round(progress * 100),
                 "status": status,
+                "raw": bool(o.get("raw")),
+                "cooking": bool(o.get("cooking")),
+                "cooked": bool(o.get("cooked")),
                 "arrived": arrived,
                 "picked": picked,
                 "eating": eating,
@@ -2515,6 +3554,25 @@ class FishLife(Star):
                 "gain": int(gain),
                 "eat_min": eat_minutes(name),
                 "for_cat": is_cat_food(name),
+                "cookable": is_cookable(name),
+            })
+
+        fest_names = {x[0] for x in _festival_goods("food")}
+        for row in menu:
+            if row["name"] in fest_names:
+                row["festival"] = True
+        for item in festival_foods():
+            if item["name"] in seen:
+                continue
+            seen.add(item["name"])
+            menu.append({
+                "name": item["name"],
+                "price": int(item["price"]),
+                "gain": int(item["gain"]),
+                "eat_min": eat_minutes(item["name"]),
+                "for_cat": False,
+                "festival": True,
+                "cookable": is_cookable(item["name"]),
             })
 
         orders_now = [x for x in pending if not x.get("eating")]
@@ -2551,7 +3609,7 @@ class FishLife(Star):
                 "uses": int(item["uses"]),
                 "owned": int((owned.get(item["name"]) or {}).get("uses", 0) or 0),
             }
-            for item in TOY_ITEMS
+            for item in list(TOY_ITEMS) + festival_toys()
         ]
 
         return {
@@ -2564,6 +3622,31 @@ class FishLife(Star):
             "joy_per_hour": JOY_PER_HOUR,
             "flower": self._flower_now(s),
             "avatar": self._avatar_now(s),
+            "comfort": self._comfort_now(s),
+            "furniture": [
+                {
+                    "name": item["name"],
+                    "price": int(item["price"]),
+                    "comfort": int(item["comfort"]),
+                    "resale": resale_price(item["name"]),
+                    "count": int((s.get("furniture") or {}).get(item["name"], 0) or 0),
+                    "where": str((s.get("placement") or {}).get(item["name"], "") or ""),
+                    "room": str(item.get("room", "")),
+                    "note": str(item.get("note", "")),
+                    "life_days": round(self._furniture_life_hours(item["name"]) / 24.0, 1),
+                    "left_days": round(max(
+                        [float(p.get("left", 0) or 0) / 24.0
+                         for p in (s.get("furniture_pieces") or [])
+                         if p.get("name") == item["name"]] or [0.0]
+                    ), 1),
+                }
+                for item in list(FURNITURE) + festival_furniture()
+            ],
+            "weather": self._weather_now(s),
+            "festival": (
+                {"name": festival_today()["name"], "acts": festival_today().get("acts", [])}
+                if festival_today() else None
+            ),
             "playing": playing_now,
             "toybox": toybox,
             "toy_menu": toy_menu,
@@ -2576,6 +3659,20 @@ class FishLife(Star):
             "ledger": list(reversed(ledger[-60:])),
             "activity": activity,
             "today": {
+                "bought": today_bought,
+                "food_pending": [
+                    {
+                        "food": o.get("food", ""),
+                        "price": int(o.get("price", 0) or 0),
+                        "paid_by": o.get("paid_by", "fish"),
+                        "status": ("正在吃" if o.get("eating") else
+                                   "拿到了" if o.get("picked") else
+                                   "到了" if o.get("arrived") else "在路上"),
+                        "at": float(o.get("at", 0) or 0),
+                    }
+                    for o in s.get("orders", [])
+                    if not o.get("done") and not o.get("for_cat")
+                ],
                 "spent": spent_today,
                 "earned": earned_today,
                 "gifted": gifted_today,
@@ -2657,6 +3754,18 @@ class FishLife(Star):
                 self.api_water_flower,
                 ["POST"],
                 "小鱼生活：浇水",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/buy_furniture",
+                self.api_buy_furniture,
+                ["POST"],
+                "小鱼生活：买家具",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/sell_furniture",
+                self.api_sell_furniture,
+                ["POST"],
+                "小鱼生活：卖家具",
             )
             self.context.register_web_api(
                 f"/{PLUGIN_NAME}/avatar",
@@ -2752,6 +3861,8 @@ class FishLife(Star):
         else:
             ing = str(ing or "")
         payer = "fish" if str(payload.get("payer") or "").lower() == "fish" else "owner"
+        # 奶茶、饮料这些不用自己做：选着生的也按做好的送。
+        raw = bool(payload.get("raw")) and not for_cat and is_cookable(food)
         base = next((b for b in CUSTOM_BASES if b in food), None)
         picked = []
         if base and ing.strip():
@@ -2760,6 +3871,8 @@ class FishLife(Star):
         else:
             price, gain = lookup(food)
         price = max(1, int(price))
+        if raw:
+            price = max(1, int(round(price * RAW_RATE)))
         s = self.state
         self._tick(s)
 
@@ -2795,6 +3908,7 @@ class FishLife(Star):
             "for_cat": for_cat,
             "ingredients": picked,
             "custom_base": base or "",
+            "raw": raw,
         }
         s.setdefault("orders", []).append(order)
         self._schedule_delivery(order)
@@ -3006,6 +4120,40 @@ class FishLife(Star):
         self._persist_state()
         return json_response({"ok": True, "avatar": self._avatar_now(s),
                               "state": self._page_payload(), "message": "头像保存好了"})
+
+    async def api_buy_furniture(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        item = lookup_furniture(str(payload.get("furniture") or ""))
+        if not item:
+            return error_response("店里没有这件家具。", status_code=400)
+        s = self.state
+        self._tick(s)
+        ok, msg, item = self._buy_furniture(s, item["name"])
+        self._persist_state()
+        if not ok:
+            return error_response(msg, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(), "message": msg})
+
+    async def api_sell_furniture(self):
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        item = lookup_furniture(str(payload.get("furniture") or ""))
+        if not item:
+            return error_response("没有这件家具。", status_code=400)
+        s = self.state
+        self._tick(s)
+        ok, msg, _ = self._sell_furniture(s, item["name"])
+        self._persist_state()
+        if not ok:
+            return error_response(msg, status_code=400)
+        return json_response({"ok": True, "state": self._page_payload(), "message": msg})
 
     async def api_deliver(self):
         if request is None:
