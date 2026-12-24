@@ -194,7 +194,7 @@ button { cursor: pointer; }
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 12px;
   margin-top: 18px;
 }
@@ -1410,7 +1410,7 @@ body {
     /* 分页 */
     .tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 4px;
       margin: 12px 0 14px;
       padding: 4px;
@@ -1576,6 +1576,9 @@ body {
         <button class="tab" type="button" role="tab" data-tab="home" aria-selected="false">
           <span aria-hidden="true">🛋️</span>家
         </button>
+        <button class="tab" type="button" role="tab" data-tab="sport" aria-selected="false">
+          <span aria-hidden="true">🏃</span>动
+        </button>
       </nav>
 
       <div id="pageFood">
@@ -1690,6 +1693,7 @@ body {
         <p class="speed-note">自动决定：按饿不饿、时间、吃的什么，她自己看着办，别人改不了。</p>
       </section>
 
+
       <section class="panel menu">
         <header class="panel__head panel__head--wrap">
           <div>
@@ -1787,6 +1791,31 @@ body {
           </header>
           <div class="cat-tabs" id="furnitureCats" role="tablist" aria-label="家具分类"></div>
           <div id="furnitureList" class="menu__grid"></div>
+        </section>
+      </div>
+
+      <div id="pageSport" hidden>
+        <section class="grid">
+          <article class="panel">
+            <header class="panel__head">
+              <h2>体重</h2>
+              <span>按运动慢慢变，不着急</span>
+            </header>
+            <div class="day__main">
+              <div class="ring" id="weightRing">
+                <div class="ring__inner">
+                  <strong id="weightNow">0</strong>
+                  <small>公斤</small>
+                </div>
+              </div>
+              <div class="day__nums">
+                <div><span>今天运动</span><b id="todayWorkout">0 分钟</b></div>
+                <div><span>运动次数</span><b id="workoutCount">0</b></div>
+              </div>
+            </div>
+            <p class="hunger-hint" id="workoutHint">今天还没运动。</p>
+            <p class="speed-note" id="workoutNow">现在没在运动。</p>
+          </article>
         </section>
       </div>
 
@@ -2162,6 +2191,13 @@ const els = {
   statOwner: $("statOwner"),
   statSatiety: $("statSatiety"),
   statOrders: $("statOrders"),
+  pageSport: $("pageSport"),
+  weightRing: $("weightRing"),
+  weightNow: $("weightNow"),
+  workoutCount: $("workoutCount"),
+  todayWorkout: $("todayWorkout"),
+  workoutHint: $("workoutHint"),
+  workoutNow: $("workoutNow"),
   ownerCoins: $("ownerCoins"),
   fishCoins: $("fishCoins"),
   mood: $("mood"),
@@ -2600,6 +2636,7 @@ function render() {
   }
 
   renderStats(d);
+  renderWorkout(d);
   renderWallets(d);
   renderToday(d);
   renderTodayMeals(d);
@@ -2626,6 +2663,23 @@ function renderStats(d) {
   els.statOwner.textContent = money(d.owner_coins);
   els.statSatiety.textContent = `${d.satiety}`;
   els.statOrders.textContent = String((d.orders || []).length);
+}
+
+function renderWorkout(d) {
+  const w = Number(d.weight || 0);
+  els.weightNow.textContent = w.toFixed(1);
+  els.weightRing?.style.setProperty("--v", String(Math.max(0, Math.min(100, (w - 35) * 5))));
+  const list = d.workouts_today || [];
+  const mins = list.reduce((n, x) => n + Number(x.minutes || 0), 0);
+  const burn = list.reduce((n, x) => n + Number(x.burn || 0), 0);
+  els.todayWorkout.textContent = `${mins} 分钟` + (burn ? ` · ${burn} 千卡` : "");
+  els.workoutCount.textContent = String(list.length);
+  els.workoutHint.textContent = list.length ? `今天运动了 ${list.length} 次` : "今天还没运动。";
+  if (d.workout) {
+    els.workoutNow.textContent = `正在${d.workout.kind}，约还要 ${d.workout.left_min} 分钟（约 ${d.workout.burn} 千卡）`;
+  } else {
+    els.workoutNow.textContent = "现在没在运动。";
+  }
 }
 
 function renderWallets(d) {
@@ -3467,11 +3521,12 @@ function setPayer(payer) {
 }
 
 function setTab(tab) {
-  state.tab = ["food", "play", "flower", "home"].includes(tab) ? tab : "food";
+  state.tab = ["food", "play", "flower", "home", "sport"].includes(tab) ? tab : "food";
   els.pageFood.hidden = state.tab !== "food";
   els.pagePlay.hidden = state.tab !== "play";
   els.pageFlower.hidden = state.tab !== "flower";
   els.pageHome.hidden = state.tab !== "home";
+  els.pageSport.hidden = state.tab !== "sport";
   els.tabButtons.forEach((btn) => {
     const on = btn.dataset.tab === state.tab;
     btn.classList.toggle("is-active", on);
