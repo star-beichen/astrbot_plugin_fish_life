@@ -38,6 +38,12 @@ except AttributeError:
     def on_llm_request(*args, **kwargs):
         return lambda fn: fn
 
+try:
+    on_llm_response = filter.on_llm_response
+except AttributeError:
+    def on_llm_response(*args, **kwargs):
+        return lambda fn: fn
+
 # ── 可调参数 ──
 DAILY_ALLOWANCE = 20      # 每天自动到账
 DELIVERY_MINUTES = 3      # 外卖要等几分钟
@@ -46,6 +52,19 @@ AUTO_PICKUP_MINUTES = 1   # 送到后多久自己去拿
 AUTO_EAT_MINUTES = 1      # 拿到后多久自己开吃
 HUNGER_PER_HOUR = 5       # 每小时掉多少饱腹
 INITIAL_SATIETY = 70      # 初始饱腹度
+INITIAL_WEIGHT = 45.0     # 初始体重（kg）
+WEIGHT_FLOOR = 35.0
+EXERCISE_RATE = {
+    "跑步": 9, "慢跑": 9, "跳绳": 10, "游泳": 8, "羽毛球": 6, "骑车": 7, "骑行": 7,
+    "跳舞": 5, "瑜伽": 3, "散步": 4, "走路": 4, "健身": 6, "健身操": 6, "平板支撑": 5, "篮球": 7,
+}
+
+
+def exercise_rate(name):
+    for k, v in EXERCISE_RATE.items():
+        if k in (name or ""):
+            return v
+    return 5
 
 # 主人是谁：在 AstrBot 的插件配置里填「主人 QQ」（owner_qq），多个用逗号隔开。
 # 留空就没人能给钱；不要把某个人的 QQ 写死进插件里。
@@ -483,6 +502,9 @@ _LABA = {2024: "2024-01-18", 2025: "2025-01-07", 2026: "2026-01-26", 2027: "2027
          2028: "2028-01-04", 2029: "2029-01-23", 2030: "2030-01-12"}
 _QINGMING = {2024: "2024-04-04", 2025: "2025-04-04", 2026: "2026-04-05", 2027: "2027-04-05",
              2028: "2028-04-04", 2029: "2029-04-04", 2030: "2030-04-05"}
+_DONGZHI = {2024: "2024-12-21", 2025: "2025-12-21", 2026: "2026-12-22", 2027: "2027-12-22",
+            2028: "2028-12-21", 2029: "2029-12-21", 2030: "2030-12-22", 2031: "2031-12-22",
+            2032: "2032-12-21"}
 
 FESTIVALS = [
     {"name": "春节", "span": 4, "md": [],
@@ -543,6 +565,8 @@ FESTIVALS = [
     {"name": "平安夜", "span": 1, "md": ["12-24"], "acts": ["等圣诞"], "foods": [("姜饼", 15, 18)], "furniture": [], "toys": []},
     {"name": "圣诞节", "span": 1, "md": ["12-25"], "acts": ["吃姜饼", "摆圣诞树"],
      "foods": [("姜饼", 15, 18)], "furniture": [("圣诞树", 80, 10), ("圣诞袜", 20, 4)], "toys": []},
+    {"name": "冬至", "span": 1, "md": [], "acts": ["吃饺子", "跟主人说一声冬至快乐"],
+     "foods": [("饺子", 18, 30)], "furniture": [], "toys": []},
 ]
 
 
@@ -570,6 +594,7 @@ def _festival_calendar():
         (FESTIVALS[5], _CHONGYANG, 0),
         (FESTIVALS[6], _LABA, 0),
         (FESTIVALS[7], _QINGMING, 0),
+        (next(f for f in FESTIVALS if f["name"] == "冬至"), _DONGZHI, 0),
     ]
     for fest, table, off in lunar:
         for _, base in table.items():
@@ -1511,12 +1536,77 @@ def is_cookable(name: str) -> bool:
     return True
 
 
+def _satiety_feel(v):
+    v = int(v or 0)
+    if v < 20:
+        opts = ["饿得肚子都快贴到背上了", "饿得慌，肚子一直叫", "快饿扁了"]
+    elif v < 40:
+        opts = ["有点饿", "肚子空落落的", "有点想找东西吃了"]
+    elif v < 60:
+        opts = ["半饱，还行", "还不算饿，垫了点东西", "肚子里有点东西了"]
+    elif v < 80:
+        opts = ["不饿", "肚子饱着，不馋", "眼下不饿"]
+    elif v < 95:
+        opts = ["饱了", "吃得挺饱", "肚子已经饱了"]
+    else:
+        opts = ["吃撑了", "撑得快走不动了", "吃得太饱了"]
+    return random.choice(opts)
+
+
+def _joy_feel(v):
+    v = int(v or 0)
+    if v < 20:
+        opts = ["心情闷闷的", "有点低落", "提不起精神"]
+    elif v < 40:
+        opts = ["有点提不起劲", "心情不太好", "有些蔫"]
+    elif v < 60:
+        opts = ["心情一般", "也就那样", "没什么特别的感觉"]
+    elif v < 80:
+        opts = ["挺开心的", "心情不错", "有点高兴"]
+    else:
+        opts = ["开心得不行", "心情好得很", "美滋滋的"]
+    return random.choice(opts)
+
+
+def _comfort_feel(v):
+    """舒服值说成人的感受，不报数字；每次换着说。"""
+    v = int(v or 0)
+    if v <= 10:
+        opts = ["屋里冷冷清清的，不太舒服", "屋子空落落的，待着不太得劲", "屋里没什么人气，不太舒坦"]
+    elif v <= 30:
+        opts = ["屋里有点空，谈不上舒服", "屋子还空了点，住着一般", "屋里还差点意思"]
+    elif v <= 55:
+        opts = ["屋里还算过得去", "屋子住着还行", "差不多算舒服吧"]
+    elif v <= 75:
+        opts = ["屋里挺舒服的", "屋子收拾得挺舒坦", "住着挺自在"]
+    else:
+        opts = ["屋里暖乎乎的，很舒服", "屋子舒服得不想出门", "待着特别舒坦"]
+    return random.choice(opts)
+
+
+def _money_feel(v, who="fish"):
+    """余额说成手头松不松，不报数字；每次换着说。"""
+    v = int(v or 0)
+    who_name = "主人钱包" if who == "owner" else "兜里"
+    if v <= 0:
+        opts = [f"{who_name}空空如也", f"{who_name}没钱了", f"{who_name}掏不出钱了"]
+    elif v < 15:
+        opts = [f"{who_name}就剩几个零钱了", f"{who_name}没几个钱", f"{who_name}快见底了"]
+    elif v < 60:
+        opts = [f"{who_name}还有点钱", f"{who_name}勉强够用", f"{who_name}不宽裕也不至于没钱"]
+    elif v < 200:
+        opts = [f"{who_name}还算宽裕", f"{who_name}手头还行", f"{who_name}不紧巴"]
+    else:
+        opts = [f"{who_name}挺宽裕的", f"{who_name}松快得很", f"{who_name}很厚实"]
+    return random.choice(opts)
+
+
 def _safe_color(value, fallback):
     m = re.fullmatch(r"#[0-9a-fA-F]{6}", str(value or "").strip())
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.77")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.98")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -1634,6 +1724,14 @@ class FishLife(Star):
         s.setdefault("flower_remind", "")
         s.setdefault("avatar", None)
         s.setdefault("gift_auto", None)
+        s.setdefault("doing", None)
+        s.setdefault("doing_done", None)
+        s.setdefault("doing_note_sig", "")
+        s.setdefault("recent_replies", [])
+        s.setdefault("weight", INITIAL_WEIGHT)
+        s.setdefault("workout", None)
+        s.setdefault("workout_note_sig", "")
+        s.setdefault("workouts", [])
         s.setdefault("weather", None)
         s.setdefault("last_talk", 0)
         s.setdefault("last_talk_text", "")
@@ -1778,7 +1876,7 @@ class FishLife(Star):
             self._ledger(s, "out", price, "主人", "主人请的", f"玩具：{toy}")
         else:
             if int(s.get("coins", 0)) < price:
-                return False, f"买不起：{toy} 要 {price} 币，你现在只有 {s.get('coins', 0)}。"
+                return False, f"买不起：{toy} 要 {price} 币，{_money_feel(s.get('coins', 0))}。"
             self._spend_fish(s, price, f"玩具：{toy}")
         entry = s.setdefault("toys", {}).setdefault(toy, {"uses": 0, "max": 0})
         add = max(1, int(item["uses"]))
@@ -1823,7 +1921,7 @@ class FishLife(Star):
         spec = lookup_flower(name) or FLOWERS[0]
         price = int(spec.get("price", 0) or 0)
         if int(s.get("coins", 0)) < price:
-            return False, f"买不起{spec['name']}的种子：要 {price} 币，兜里只有 {s.get('coins', 0)}。", spec
+            return False, f"买不起{spec['name']}的种子：要 {price} 币，{_money_feel(s.get('coins', 0))}。", spec
         if price:
             self._spend_fish(s, price, f"花种：{spec['name']}")
         s["flower"] = {"type": spec["name"], "planted_at": time.time(),
@@ -1970,7 +2068,6 @@ class FishLife(Star):
         item = self._furniture_item(name)
         if not item:
             return False, "没有这件家具。", 0
-        before = self._comfort_now(s)
         if not self._remove_furniture_piece(s, name):
             return False, f"手上没有{name}。", 0
         back = resale_price(name)
@@ -1979,7 +2076,7 @@ class FishLife(Star):
         room = s.get("furniture") or {}
         if not room.get(name):
             (s.get("placement") or {}).pop(name, None)
-        return True, f"把{name}卖了，退回 {back} 币，舒服 -{max(0, before - after)}。", back
+        return True, f"把{name}卖了，退回 {back} 币，屋里少了点舒服（{_comfort_feel(after)}）。", back
 
     def _swap_furniture(self, s, old, new):
         """置换：旧家具六折抵给店里，补差价换新的；不够就说差多少。"""
@@ -1994,7 +2091,7 @@ class FishLife(Star):
         need = max(0, int(b["price"]) - credit)
         if int(s.get("coins", 0)) < need:
             return False, (f"换{b['name']}要补 {need} 币（{old}抵 {credit}），"
-                           f"兜里只有 {s.get('coins', 0)}。"), need
+                           f"{_money_feel(s.get('coins', 0))}。"), need
         self._remove_furniture_piece(s, old)
         price = int(b["price"])
         if price > credit:
@@ -2005,7 +2102,7 @@ class FishLife(Star):
         after = self._comfort_now(s)
         tail = f"补了 {price - credit} 币" if price > credit else f"还多退 {credit - price} 币"
         return True, (f"把{old}换成{new}了（{old}抵 {credit}，{tail}），"
-                      f"舒服 {after}/100。"), price
+                      f"{_comfort_feel(after)}。"), price
 
     def _buy_furniture(self, s, name, where=""):
         """买一件家具：从她自己的币里扣，舒服值按这件家具的耐用度算。
@@ -2018,19 +2115,17 @@ class FishLife(Star):
             return False, "店里没有这件家具。", None
         price = int(item["price"])
         if int(s.get("coins", 0)) < price:
-            return False, f"买不起：{name} 要 {price} 币，兜里只有 {s.get('coins', 0)}。", item
-        before = self._comfort_now(s)
+            return False, f"买不起：{name} 要 {price} 币，{_money_feel(s.get('coins', 0))}。", item
         self._spend_fish(s, price, f"家具：{name}")
         self._add_furniture_piece(s, name)
         note = str(where or "").strip()[:40]
         if note:
             s.setdefault("placement", {})[name] = note
         after = self._comfort_now(s)
-        gain = max(0, after - before)
         life_days = round(self._furniture_life_hours(name) / 24.0, 1)
         tail = f"，她自己摆在了{note}" if note else "，放哪儿她说了算"
         return (True,
-                f"买到了{name}（{price} 币），舒服 +{gain}（现在 {after}/100），"
+                f"买到了{name}（{price} 币），摆好了，{_comfort_feel(after)}，"
                 f"大约能用 {life_days} 天{tail}。", item)
 
     # ---------- 主人多久没说话了 ----------
@@ -2041,17 +2136,20 @@ class FishLife(Star):
         mins = max(0, int((time.time() - last) / 60))
         if mins < 8:
             return {"minutes": mins, "text": "", "level": 0}
-        if mins < 30:
-            text = f"主人已经 {mins} 分钟没说话了。"
+        if mins < 20:
+            text = "主人有一会儿没说话了。"
             level = 1
-        elif mins < 90:
-            text = f"主人已经 {mins} 分钟没说话了。"
+        elif mins < 45:
+            text = "主人半个多小时没说话了。"
             level = 2
-        elif mins < 240:
-            text = f"主人已经 {mins // 60} 小时 {mins % 60} 分没说话了，她有点闷。"
+        elif mins < 120:
+            text = "主人一个多小时没说话了。"
             level = 3
+        elif mins < 360:
+            text = "主人好几个小时没说话了。"
+            level = 4
         else:
-            text = f"主人已经 {mins // 60} 小时没说话了，她既有点生气又有点担心。"
+            text = "主人已经大半天没说话了。"
             level = 4
         return {"minutes": mins, "text": text, "level": level}
 
@@ -2064,6 +2162,8 @@ class FishLife(Star):
             return
         s["last_talk"] = now
         s["last_talk_text"] = text[:120]
+        s["idle_noted_level"] = 0
+        s["idle_noted_at"] = 0
 
     # ---------- 时间 ----------
     def _clock_text(self) -> str:
@@ -2167,7 +2267,7 @@ class FishLife(Star):
                 s.setdefault("meals", []).append({
                     "food": o.get("food", ""),
                     "price": int(o.get("price", 0)),
-                    "at": now,
+                    "at": min(now, float(o.get("eat_ready") or now)),
                     "paid_by": o.get("paid_by", "fish"),
                     "spent": o.get("spent") or {},
                 })
@@ -2240,7 +2340,7 @@ class FishLife(Star):
             if not ok:
                 return False, price, why
             return True, price, (f"这单改记成主人请的了，退她 {price} 币，"
-                                 f"主人钱包余额 {s.get('owner_coins', 0)}。")
+                                 f"{_money_feel(s.get('owner_coins', 0), 'owner')}。")
         for m in reversed(s.get("meals", [])):
             if not isinstance(m, dict) or m.get("paid_by") != "fish":
                 continue
@@ -2250,7 +2350,7 @@ class FishLife(Star):
             if not ok:
                 return False, price, why
             return True, price, (f"刚才那顿改记成主人请的了，退她 {price} 币，"
-                                 f"主人钱包余额 {s.get('owner_coins', 0)}。")
+                                 f"{_money_feel(s.get('owner_coins', 0), 'owner')}。")
         return False, 0, "没找到她自己付的外卖，补不了。"
 
     def _pick_eat_speed(self, s, food: str) -> str:
@@ -2306,9 +2406,15 @@ class FishLife(Star):
         if allowance > 0 and s["last_allowance"] != t:
             self._add_fish(s, allowance, "self", "每日零花")
             s["last_allowance"] = t
-            events.append(f"（今天的 {allowance} 币到账了，手上 {s['coins']}）")
+            events.append(f"（今天的 {allowance} 币到账了，{_money_feel(s['coins'])}）")
 
         now = time.time()
+        if isinstance(s.get("doing"), dict) and now >= float(s["doing"].get("until", 0) or 0):
+            self._end_doing(s)
+        if isinstance(s.get("workout"), dict) and now >= float(s["workout"].get("until", 0) or 0):
+            _w = self._finish_workout(s, now)
+            if _w:
+                events.append(f"「{_w.get('kind', '运动')}」运动完了，{int(_w.get('minutes', 0) or 0)} 分钟")
         for _broken in self._refresh_furniture(s, now):
             events.append(f"「{_broken}」用坏了，舒服值掉了")
         for o in s["orders"]:
@@ -2316,58 +2422,65 @@ class FishLife(Star):
                 continue
             if o.get("for_cat"):
                 if not o.get("arrived") and now >= float(o.get("eta", now)):
+                    t_arr = float(o.get("eta", now))
                     o["arrived"] = True
-                    o["arrived_at"] = now
-                    o["auto_pick_at"] = now + AUTO_PICKUP_MINUTES * 60
+                    o["arrived_at"] = t_arr
+                    o["auto_pick_at"] = t_arr + AUTO_PICKUP_MINUTES * 60
                     events.append(f"给米买的「{o.get('food')}」到了，她准备去拿")
                 if o.get("arrived") and not o.get("picked") and now >= float(o.get("auto_pick_at", now)):
+                    t_pick = float(o.get("auto_pick_at", now))
                     o["picked"] = True
-                    o["picked_at"] = now
-                    o["auto_feed_at"] = now + AUTO_EAT_MINUTES * 60
+                    o["picked_at"] = t_pick
+                    o["auto_feed_at"] = t_pick + AUTO_EAT_MINUTES * 60
                     events.append(f"她拿到了给米的「{o.get('food')}」")
                 if o.get("picked") and not o.get("done") and now >= float(
                     o.get("auto_feed_at", now + AUTO_EAT_MINUTES * 60)
                 ):
+                    t_feed = float(o.get("auto_feed_at", now))
                     o["done"] = True
                     s.setdefault("cat_meals", []).append({
                         "food": o.get("food", ""),
                         "price": int(o.get("price", 0)),
-                        "at": now,
+                        "at": min(now, t_feed),
                         "paid_by": o.get("paid_by", "fish"),
                         "spent": o.get("spent") or {},
                     })
                     s["cat_meals"] = s["cat_meals"][-100:]
                     events.append(f"她把给米的「{o.get('food')}」喂给米了")
                 continue
-            # 送到
+            # 送到（按原定时间算，别把「刚才该到」说成「现在才到」）
             if not o.get("arrived") and not o.get("eating") and now >= float(o.get("eta", now)):
+                t_arr = float(o.get("eta", now))
                 o["arrived"] = True
-                o["arrived_at"] = now
-                o["auto_pick_at"] = now + AUTO_PICKUP_MINUTES * 60
+                o["arrived_at"] = t_arr
+                o["auto_pick_at"] = t_arr + AUTO_PICKUP_MINUTES * 60
                 events.append(f"「{o['food']}」送到了，她准备去拿")
             # 自己去拿
             if o.get("arrived") and not o.get("picked"):
                 if now >= float(o.get("auto_pick_at", now)):
+                    t_pick = float(o.get("auto_pick_at", now))
                     o["picked"] = True
-                    o["picked_at"] = now
-                    o["auto_eat_at"] = now + AUTO_EAT_MINUTES * 60
+                    o["picked_at"] = t_pick
+                    o["auto_eat_at"] = t_pick + AUTO_EAT_MINUTES * 60
                     events.append(f"她自己把「{o['food']}」拿回来了")
             # 煮生鲜
             if o.get("cooking") and now >= float(o.get("cook_ready", now)):
+                t_cook = float(o.get("cook_ready", now))
                 o["cooking"] = False
                 o["cooked"] = True
-                o["cooked_at"] = now
-                o["auto_eat_at"] = now + AUTO_EAT_MINUTES * 60
+                o["cooked_at"] = t_cook
+                o["auto_eat_at"] = t_cook + AUTO_EAT_MINUTES * 60
                 events.append(f"「{o['food']}」煮好了，等会儿自己吃")
-            # 自己开吃（生的没煮不能吃）
+            # 自己开吃（生的没煮不能吃；补算时从原定开吃时间算起）
             if o.get("picked") and not o.get("eating"):
                 if o.get("raw") and not o.get("cooked"):
                     pass
                 elif now >= float(o.get("auto_eat_at", now)):
-                    mins = self._start_eating(o, now)
+                    t_eat = float(o.get("auto_eat_at", now))
+                    mins = self._start_eating(o, t_eat)
                     events.append(f"她开始吃「{o['food']}」，约 {mins} 分钟")
         for o in self._advance_eating(s, now):
-            events.append(f"「{o.get('food')}」吃完了，饱腹 {s['satiety']}/100")
+            events.append(f"「{o.get('food')}」吃完了，{_satiety_feel(s['satiety'])}")
         s["orders"] = [o for o in s["orders"] if not o.get("done")]
         return events
 
@@ -2384,6 +2497,147 @@ class FishLife(Star):
         if sat < 95:
             return "饱了", ["（尾巴轻轻摇）", "（懒懒地趴着）"]
         return "撑得不想动", ["（摊着）", "（尾巴都不想抬）"]
+
+    @staticmethod
+    def _resp_text(resp):
+        for attr in ("completion_text", "text", "message", "content"):
+            v = getattr(resp, attr, None)
+            if v:
+                return str(v)
+        if isinstance(resp, dict):
+            return str(resp.get("completion_text") or resp.get("text") or resp.get("content") or "")
+        return str(resp or "")
+
+    def _wash_going(self, text):
+        t = re.sub(r"\s+", "", text or "")
+        m = re.search(r"去(?:洗澡|洗个澡|洗洗|洗漱|冲凉|冲个澡|洗头|洗脸|洗了|洗个)", t)
+        if not m:
+            return False
+        head = t[max(0, m.start() - 4):m.start()]
+        if "你" in head and "我" not in head:
+            return False
+        return True
+
+    def _wash_done(self, text):
+        t = re.sub(r"\s+", "", text or "")
+        return bool(re.search(r"(?:我)?(?:已经)?(?:洗完了|洗好了|洗完澡了|洗完脸了|洗完头了|洗漱完了|冲完凉了)", t))
+
+    def _start_doing(self, s, what, minutes=20):
+        what = str(what or "").strip()[:20] or "忙"
+        mins = max(1, min(720, int(minutes or 20)))
+        now = time.time()
+        s["doing"] = {"what": what, "started": now, "until": now + mins * 60}
+        s["doing_note_sig"] = ""
+        return mins
+
+    def _end_doing(self, s):
+        doing = s.get("doing")
+        s["doing"] = None
+        if isinstance(doing, dict) and doing.get("what"):
+            s["doing_done"] = {"what": doing.get("what"), "at": time.time()}
+        s["doing_note_sig"] = ""
+
+    def _doing_now(self, s):
+        doing = s.get("doing")
+        if not isinstance(doing, dict):
+            return None
+        if time.time() >= float(doing.get("until", 0) or 0):
+            self._end_doing(s)
+            return None
+        return doing
+
+    def _weight_now(self, s):
+        try:
+            w = float(s.get("weight", INITIAL_WEIGHT) or INITIAL_WEIGHT)
+        except (TypeError, ValueError):
+            w = INITIAL_WEIGHT
+        return max(WEIGHT_FLOOR, round(w, 2))
+
+    def _start_workout(self, s, kind="跑步", minutes=20):
+        if s.get("workout"):
+            return None
+        kind = str(kind or "跑步").strip()[:10] or "跑步"
+        mins = max(1, min(180, int(minutes or 20)))
+        rate = exercise_rate(kind)
+        now = time.time()
+        s["workout"] = {
+            "kind": kind, "started": now, "until": now + mins * 60,
+            "minutes": mins, "burn": int(round(rate * mins)), "at": now,
+        }
+        s["workout_note_sig"] = ""
+        return s["workout"]
+
+    def _finish_workout(self, s, now=None):
+        w = s.get("workout")
+        if not isinstance(w, dict):
+            return None
+        now = time.time() if now is None else now
+        burn = int(w.get("burn", 0) or 0)
+        mins = int(w.get("minutes", 0) or 0)
+        s["weight"] = max(WEIGHT_FLOOR, round(self._weight_now(s) - burn / 7700.0, 2))
+        s["workouts"] = (s.get("workouts") or [])[-40:] + [{
+            "kind": str(w.get("kind") or "运动"), "minutes": mins, "burn": burn, "at": now,
+        }]
+        s["workout"] = None
+        s["workout_note_sig"] = ""
+        return w
+
+    @on_llm_response()
+    async def note_doing(self, event=None, resp=None):
+        """她说「去洗澡了」就自己记下正在洗；说「洗完了」就收掉，免得被叫时又以为还没洗。"""
+        try:
+            text = self._resp_text(resp)
+            if not text or not isinstance(getattr(self, "state", None), dict):
+                return
+            s = self.state
+            doing = s.get("doing")
+            washing = isinstance(doing, dict) and "洗" in str(doing.get("what") or "")
+            changed = False
+            if self._wash_done(text) and washing:
+                self._end_doing(s)
+                changed = True
+            elif self._wash_going(text) and not doing:
+                self._start_doing(s, "洗澡", 20)
+                changed = True
+            # 自己记最后几条回复，复读检测不依赖调用方给的上下文
+            rr = s.get("recent_replies")
+            if not isinstance(rr, list):
+                rr = []
+                s["recent_replies"] = rr
+            short = text[:500]
+            if not rr or rr[-1] != short:
+                rr.append(short)
+                s["recent_replies"] = rr[-6:]
+                changed = True
+            if changed:
+                self._persist_state()
+        except Exception:
+            pass
+
+    def _orders_sig(self, s):
+        """给当前所有外卖拍个「状态指纹」，用来判断要不要把进度再告诉她。"""
+        parts = []
+        for o in s.get("orders", []):
+            if o.get("done"):
+                continue
+            if o.get("for_cat"):
+                state = "cat"
+            elif o.get("eating"):
+                state = "eat"
+            elif o.get("cooking"):
+                state = "cook"
+            elif o.get("picked"):
+                state = "picked"
+            elif o.get("arrived"):
+                state = "arrived"
+            else:
+                state = "way"
+            if o.get("raw"):
+                state += "r"
+            if o.get("cooked"):
+                state += "c"
+            parts.append(f"{o.get('id', '')}:{state}")
+        return "|".join(sorted(parts))
 
     def _pending(self, s):
         return [o for o in s["orders"] if not o.get("done")]
@@ -2443,9 +2697,97 @@ class FishLife(Star):
         if play:
             extra = f"；正在玩 {play.get('toy')}"
         return (
-            f"币 {s['coins']}；饱腹 {self._satiety_now(s)}/100；"
-            f"开心 {self._joy_now(s)}/100；舒服 {self._comfort_now(s)}/100{extra}{tail}"
+            f"{_money_feel(s['coins'])}；{_satiety_feel(self._satiety_now(s))}；"
+            f"{_joy_feel(self._joy_now(s))}；{_comfort_feel(self._comfort_now(s))}{extra}{tail}"
         )
+
+    @staticmethod
+    def _history_items(req):
+        """尽力拿到这段对话的历史消息。"""
+        for attr in ("contexts", "history", "messages"):
+            ctx = getattr(req, attr, None)
+            if isinstance(ctx, list) and ctx:
+                return ctx
+        conv = getattr(req, "conversation", None)
+        if conv is not None:
+            for attr in ("history", "messages", "contexts"):
+                ctx = getattr(conv, attr, None)
+                if isinstance(ctx, list) and ctx:
+                    return ctx
+        return []
+
+    @staticmethod
+    def _msg_field(m, key):
+        if isinstance(m, dict):
+            return m.get(key)
+        return getattr(m, key, None)
+
+    def _repeat_sentence(self, req):
+        """最近 5 条助手消息里反复出现的同一句/片段，没有就返回空串。"""
+        items = self._history_items(req)
+        texts = []
+        for m in reversed(items):
+            if str(self._msg_field(m, "role") or "") != "assistant":
+                continue
+            c = self._msg_field(m, "content")
+            if isinstance(c, list):
+                c = "".join(str((x.get("text") if isinstance(x, dict) else getattr(x, "text", "")) or "")
+                            for x in c)
+            c = str(c or "")
+            if c:
+                texts.append(c)
+            if len(texts) >= 5:
+                break
+        # 再叠上我们自己记的最后几条回复（AstrBot 上下文接口不一定带历史）
+        own = (getattr(self, "state", None) or {}).get("recent_replies")
+        if isinstance(own, list):
+            for c in reversed(own[-5:]):
+                c = str(c or "")
+                if c and c not in texts:
+                    texts.append(c)
+        texts = texts[:5]
+        if len(texts) < 2:
+            return ""
+        counts = {}
+        for t in texts:
+            seen = set()
+            for sent in re.split(r"[。！？!?…\n]+", t):
+                sent = sent.strip()
+                if len(sent) < 6 or sent in seen:
+                    continue
+                seen.add(sent)
+                counts[sent] = counts.get(sent, 0) + 1
+        for sent, c in sorted(counts.items(), key=lambda kv: -kv[1]):
+            if c >= 2:
+                return sent[:40]
+        # 整句不一样但反复用同一段话（「洗完说声晚安」「那就早点睡」这种），
+        # 取 6～8 字的公共片段再认一次。
+        segments = []
+        for t in texts:
+            segs = []
+            for x in re.split(r"[。！？!?…\n，,、；;]+", t):
+                c = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", x)
+                if c:
+                    segs.append(c)
+            segments.append(segs)
+        for n in range(8, 2, -1):
+            cnt = {}
+            for segs in segments:
+                grams = set()
+                for c in segs:
+                    for i in range(max(0, len(c) - n + 1)):
+                        g = c[i:i + n]
+                        if len(set(g)) >= 3:
+                            grams.add(g)
+                for g in grams:
+                    cnt[g] = cnt.get(g, 0) + 1
+            best = sorted(
+                ((g, k) for g, k in cnt.items() if k >= 2),
+                key=lambda kv: (-kv[1], -len(kv[0])),
+            )
+            if best:
+                return best[0][0][:40]
+        return ""
 
     @on_llm_request()
     async def inject_order_hint(self, event=None, req=None):
@@ -2475,7 +2817,7 @@ class FishLife(Star):
                             if done:
                                 s["gift_auto"] = {"key": key, "amount": int(amount), "at": time.time()}
                                 lines.append(
-                                    f"主人给了 {amount} 币红包，已经到账，余额 {s['coins']}；"
+                                    f"主人给了 {amount} 币红包，已经到账，{_money_feel(s['coins'])}；"
                                     f"记得道谢，别再说没钱。"
                                 )
                 except Exception:
@@ -2494,143 +2836,175 @@ class FishLife(Star):
                             lines.append(f"刚才那单已经改记成主人请的了，退了她 {price} 币。")
                 except Exception:
                     pass
+            order_lines = []
             for o in s.get("orders", []):
                 if o.get("done"):
                     continue
                 if o.get("for_cat"):
                     if o.get("picked"):
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」是给米的，她已经拿到了，马上喂米；别当成她的饭。"
                         )
                     elif o.get("arrived"):
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」是给米的，已经送到，她马上去拿，拿完喂米。"
                         )
                     else:
                         left = max(1, round((float(o.get("eta", now)) - now) / 60))
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」是给米的，还在路上，约 {left} 分钟后到；别当成她的饭。"
                         )
                     continue
                 if o.get("eating"):
                     left = max(1, round((float(o.get("eat_ready", now)) - now) / 60))
                     elapsed = max(0, round((now - float(o.get("eat_started", now))) / 60))
-                    lines.append(
+                    order_lines.append(
                         f"「{o.get('food')}」正在吃，已经吃了约 {elapsed} 分钟，"
-                        f"还要约 {left} 分钟，饱腹 {self._satiety_now(s)}/100；"
+                        f"还要约 {left} 分钟，{_satiety_feel(self._satiety_now(s))}；"
                         f"没吃完就别说吃完了，也别再调 eat。"
                     )
                 elif o.get("cooking"):
                     left = max(1, round((float(o.get("cook_ready", now)) - now) / 60))
-                    lines.append(
+                    order_lines.append(
                         f"生的「{o.get('food')}」正在煮，还要约 {left} 分钟，"
                         f"煮好才能吃；现在别调 eat。"
                     )
                 elif o.get("picked") and o.get("raw") and not o.get("cooked"):
-                    lines.append(
-                        f"「{o.get('food')}」是生的（{self._payer_label(o)}），她已经拿回来了，"
+                    order_lines.append(
+                        f"「{o.get('food')}」是生的（{self._payer_label(o)}），已经拿回来了，"
                         f"得自己煮（cook），不能直接吃。"
                     )
                 elif o.get("picked"):
                     if o.get("raw") and o.get("cooked"):
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」已经煮好了（{self._payer_label(o)}），"
                             f"等会儿自己吃，不用再调 cook。"
                         )
                     else:
                         left = max(1, round((float(o.get("auto_eat_at", now)) - now) / 60))
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」（{self._payer_label(o)}）她已经自己拿回来了，"
                             f"约 {left} 分钟后自己开吃，不用调 pickup，也别说是主人拿的。"
                         )
                 elif o.get("arrived"):
                     left = max(1, round((float(o.get("auto_pick_at", now)) - now) / 60))
                     raw_note = "送到的是生的，拿回来要自己煮。" if o.get("raw") else ""
-                    lines.append(
+                    order_lines.append(
                         f"「{o.get('food')}」（{self._payer_label(o)}）已经送到，"
                         f"约 {left} 分钟后她自己会去拿，不用调 pickup。{raw_note}"
                     )
                 else:
                     left = max(0, round((float(o.get("eta", now)) - now) / 60))
                     if left <= 0:
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」马上就到，别再说还要十几分钟，也别现在去拿。"
                         )
                     else:
-                        lines.append(
+                        order_lines.append(
                             f"「{o.get('food')}」（{self._payer_label(o)}）还在路上，"
                             f"约 {left} 分钟后送到；没到不能去拿，也别自己编时间。"
                         )
 
-            play = s.get("play")
-            if play:
-                lines.append(
-                    f"「{play.get('toy')}」正拿在手上玩，开心 {self._joy_now(s)}/100；"
-                    f"想玩多久她自己定，玩够了调 stop_play，别再重复调 play_toy。"
-                )
-
-            # 花每天只提一次，别每轮都念「还没浇水」「窗台空着」——那会让她翻来覆去说花。
-            fl = self._flower_now(s)
-            if (fl and not fl["bloomed"] and not fl["watered_today"]
-                    and s.get("flower_remind") != _today()):
-                lines.append(
-                    f"窗台的{fl['type']}今天还没浇水（{fl['waters']}/{fl['need']}），"
-                    f"想浇就自己调 water_flower。"
-                )
-                s["flower_remind"] = _today()
 
             # 刚吃完的一顿也要告诉她，不然订单消失后她不知道自己吃过了。
-            if not lines:
+            if not order_lines:
                 meals = [m for m in s.get("meals", []) if isinstance(m, dict)]
                 if meals:
                     last = meals[-1]
                     age = now - float(last.get("at", 0) or 0)
                     if 0 <= age <= 600:
-                        lines.append(
+                        order_lines.append(
                             f"「{last.get('food', '外卖')}」已经吃完了，"
-                            f"饱腹 {self._satiety_now(s)}/100；别再说自己没吃。"
+                            f"{_satiety_feel(self._satiety_now(s))}；别再说自己没吃。"
                         )
+
+
+            # 外卖/吃饭状态只在「状态变了」或「主人刚好聊到吃」时才挂到提示词上，
+            # 不然正在吃的那几十分钟里每句都带「还剩小半碗」，像复读机。
+            order_sig = self._orders_sig(s)
+            _txt = _message_text(event) if event is not None else ""
+            food_words = ("吃", "喝", "饿", "饱", "外卖", "饭", "面", "汤", "煮", "到了", "拿", "好了没", "送来", "尝")
+            wants_food = any(w in _txt for w in food_words) or any(
+                (o.get("food") or "") and (o.get("food") or "") in _txt
+                for o in s.get("orders", [])
+            )
+            if order_lines and (order_sig != s.get("order_hint_sig") or wants_food):
+                lines.extend(order_lines)
+            s["order_hint_sig"] = order_sig
+
+            # 她正在做的事（去洗澡/睡觉/出门这类）：只在刚开始或主人问到的时候提一次，
+            # 免得被叫时又以为「还没去」。
+            doing = self._doing_now(s)
+            if doing:
+                dsig = f"{doing.get('what')}:{int(float(doing.get('until', now) or 0))}"
+                tide = any(w in _txt for w in ("洗", "好没", "好了没", "好没有", "干嘛", "在吗", "人呢", "睡"))
+                if dsig != s.get("doing_note_sig") or tide:
+                    left = max(1, round((float(doing.get("until", now)) - now) / 60))
+                    lines.append(
+                        f"【状态】正在做：{doing.get('what', '忙')}（剩余约 {left} 分钟）"
+                    )
+                    s["doing_note_sig"] = dsig
+            wk = s.get("workout")
+            if isinstance(wk, dict):
+                wsig = f"{wk.get('kind')}:{int(float(wk.get('until', now) or 0))}"
+                exercise_words = ("运动", "跑", "跳", "游泳", "羽毛", "骑", "舞", "瑜伽", "散步", "走", "健身", "体重", "瘦")
+                if wsig != s.get("workout_note_sig") or any(w in _txt for w in exercise_words):
+                    left = max(1, round((float(wk.get("until", now)) - now) / 60))
+                    lines.append(f"【状态】正在运动：{wk.get('kind', '运动')}（剩余约 {left} 分钟）")
+                    s["workout_note_sig"] = wsig
+
+            done = s.get("doing_done")
+            if isinstance(done, dict) and not doing:
+                age = now - float(done.get("at", 0) or 0)
+                if 0 <= age <= 600:
+                    lines.append(f"【状态】刚做完：{str(done.get('what') or '那件事')}")
+                    s["doing_done"] = None
+                elif age > 600:
+                    s["doing_done"] = None
 
             # 先看「上一次说话到现在过了多久」，再看这条消息——顺序反了就一直觉得刚聊过。
             idle = self._idle_now(s)
             s["idle_snapshot"] = idle
+            spoke_now = False
             if event is not None:
                 try:
                     _sid = await _sender_id(event)
                     _txt = _message_text(event)
                     if _sid in self.owner_ids and _txt:
                         self._touch_talk(s, _txt)
+                        spoke_now = True
                 except Exception:
                     pass
-            if idle["text"]:
-                tone = ""
-                if idle["level"] >= 3:
-                    tone = ("可以生闷气、撒个娇让他哄，但别真闹——鱼的心是什么样就什么样，"
-                            "别让这点气把心里的好感改了；气一会儿自己消。")
-                elif idle["level"] == 2:
-                    tone = "可以念叨一句他好久没来了，但别当真生气。"
+            noted_level = int(s.get("idle_noted_level", 0) or 0)
+            noted_at = float(s.get("idle_noted_at", 0) or 0)
+            # 只在主人真的发消息时才提「多久没说话」；主动发消息（event=None）时别提，
+            # 不然每次主动说话都带同一句，她会一直重复「回来抱我一下」。
+            if event is not None and idle["text"] and (idle["level"] > noted_level or now - noted_at >= 3600):
+                # 只报「多久没说话」这个事实，怎么说她自己定，不替她写台词
+                lines.append(idle["text"])
+                if spoke_now:
+                    s["idle_noted_level"] = 0
+                    s["idle_noted_at"] = 0
                 else:
-                    tone = "随口撒个娇就好。"
-                lines.append(idle["text"] + tone)
+                    s["idle_noted_level"] = idle["level"]
+                    s["idle_noted_at"] = now
 
-            wx = self._weather_now(s)
-            lines.append(
-                f"【天气】{wx['season']}天，{wx['kind']}，"
-                f"{wx['low']}～{wx['high']}℃，现在 {wx['now']}℃。"
-            )
-
+            # 节日当天只提醒一次（当天第一条消息），说完就不再念，别一天到晚挂嘴边；
+            # 天气/家具坏了这些不塞，想查的话她自己调 weather_status / furniture_status。
             fest = festival_today()
-            if fest:
-                extra = ""
-                if "春节" in fest["name"]:
-                    extra = "可以给主人拜年、讨个红包。"
-                lines.append(f"今天是{fest['name']}，{('；'.join(fest.get('acts') or []))}。{extra}")
+            if fest and s.get("festival_remind") != _today():
+                acts = "；".join(fest.get("acts") or [])
+                tip = f"（{acts}）" if acts else ""
+                lines.append(f"【节日】今天是{fest['name']}{tip}，记得跟主人提一句；提过就够，别一天到晚重复同一个节日。")
+                s["festival_remind"] = _today()
 
-            recent_broken = [x for x in (s.get("broken_furniture") or [])
-                             if isinstance(x, dict) and now - float(x.get("at", 0) or 0) <= 600]
-            if recent_broken:
-                names = "、".join(dict.fromkeys(str(x.get("name", "")) for x in recent_broken))
-                lines.append(f"「{names}」用坏了，舒服值现在是 {self._comfort_now(s)}/100。")
+            # 如果最近几条回复里同一句反复出现（不管是谁塞的），直接点出来让她换一句。
+            _rep = self._repeat_sentence(req)
+            if _rep:
+                lines.append(
+                    f"【别重复】你最近几轮反复提到「{_rep}」，这轮别再绕着这句话说，"
+                    f"换个说法或换个话题。"
+                )
 
             # 家具/舒服值不每轮塞进提示词——天天带着家具数说话，她会翻来覆去提家具；
             # 只有家具坏了这种事件才提一句，平时要问她可以调 furniture_status / life_status。
@@ -2643,7 +3017,9 @@ class FishLife(Star):
                 "或应下「行，点份…」时，这单算主人请；"
                 "主人说「你自己点 / 花你自己的钱 / 算你请」时，花小鱼自己的钱。"
             )
-            notes = "【外卖提醒】" + clock + legend + payer_rule
+            say_rule = ("【说法】舒服、饱腹、开心、手头钱这些不用报数字，用你自己的话说就行；"
+                        "工具里给的只是状态参考，怎么说你定。")
+            notes = "【外卖提醒】" + clock + legend + payer_rule + say_rule
             if lines:
                 notes += " " + " ".join(lines)
             # 动态内容（时间、倒计时、本轮订单）作为临时内容部件挂在请求上，
@@ -2676,7 +3052,7 @@ class FishLife(Star):
         牛肉丸、鱼丸、蟹棒、鸭血、鹌鹑蛋、宽粉、方便面、年糕、金针菇、香菇、
         木耳、藕片、土豆、冬瓜、娃娃菜、生菜、豆皮、腐竹、番茄、玉米……
 
-        如果提示买不起，就把差额说出来跟主人撒娇，别自己降价、别假装点成功。
+        如果提示买不起，就照实说买不起。
 
         想吃就点，不吃也行；几点吃她自己定，插件不卡饭点。
 
@@ -2727,7 +3103,7 @@ class FishLife(Star):
         else:
             if s["coins"] < price:
                 self._persist_state()
-                return (f"买不起：{name} 要 {price} 币，你现在只有 {s['coins']}，差 {price - s['coins']} 币。")
+                return (f"买不起：{name} 要 {price} 币，{_money_feel(s['coins'])}。")
             _paid, spent = self._spend_fish(s, price, name)
             paid_by = "fish"
         order = {
@@ -2749,7 +3125,7 @@ class FishLife(Star):
         balance = s["owner_coins"] if paid_by == "owner" else s["coins"]
         tail = "，是生的，到了要自己煮（cook）" if raw else ""
         return (
-            f"已下单：{name}（{who}），{price} 币，余额 {balance}，"
+            f"已下单：{name}（{who}），{price} 币，{_money_feel(balance, 'owner' if paid_by == 'owner' else 'fish')}，"
             f"约 {DELIVERY_MINUTES} 分钟后送达{tail}"
         )
 
@@ -2877,14 +3253,14 @@ class FishLife(Star):
             o = finished[-1]
             self._persist_state()
             return (f"吃完了：{o['food']}（{self._payer_label(o)}），"
-                    f"饱腹 {s['satiety']}/100")
+                    f"{_satiety_feel(s['satiety'])}")
         self._tick(s)
         for o in s["orders"]:
             if o.get("eating") and not o.get("done"):
                 left = max(1, round((float(o.get("eat_ready", 0)) - time.time()) / 60))
                 self._persist_state()
                 return (f"还在吃「{o['food']}」，大约还要 {left} 分钟，"
-                        f"饱腹已经到 {self._satiety_now(s)}/100 了。")
+                        f"{_satiety_feel(self._satiety_now(s))}。")
         for o in s["orders"]:
             if o.get("for_cat") and o.get("picked") and not o.get("done"):
                 self._persist_state()
@@ -2947,7 +3323,7 @@ class FishLife(Star):
             self._persist_state()
             return why
         self._persist_state()
-        return (f"到账 {a} 币，余额 {s['coins']}" + (f"，备注：{note}" if note else ""))
+        return (f"到账 {a} 币，{_money_feel(s['coins'])}" + (f"，备注：{note}" if note else ""))
 
     @llm_tool(name="life_report")
     async def t_report(self, event: AstrMessageEvent):
@@ -2964,7 +3340,7 @@ class FishLife(Star):
         quiz = self._quiz_today(s)
         qn = len(quiz)
         pn = len([it for it in quiz if it.get("paid", True)])
-        money_line = f"余额 {s['coins']}；今天赚 {earned}；今天自己花 {spent}（{len(todays)} 顿）"
+        money_line = f"{_money_feel(s['coins'])}；今天赚 {earned}；今天自己花 {spent}（{len(todays)} 顿）"
         if treat:
             money_line += f"，主人请了 {treat}"
         lines = [
@@ -2973,7 +3349,7 @@ class FishLife(Star):
                 f"{m['food']}{m['price']}" + ("（主人请的）" if m.get("paid_by") == "owner" else "")
                 for m in todays)) if todays else "今天还没吃",
             f"今天批了 {qn} 道，发币 {pn} 道，做题收入 {pn * QUIZ_REWARD}（发币上限 {QUIZ_DAILY_MAX} 道/天）",
-            f"饱腹 {self._satiety_now(s)}/100",
+            f"{_satiety_feel(self._satiety_now(s))}",
         ]
         self._persist_state()
         return ("\n".join(lines))
@@ -3026,7 +3402,7 @@ class FishLife(Star):
 
         self._add_fish(s, QUIZ_REWARD, "self", "做题")
         log(True)
-        return (f"对了，{q} = {_fmt(truth)}，+{QUIZ_REWARD} 币，余额 {s['coins']}；"
+        return (f"对了，{q} = {_fmt(truth)}，+{QUIZ_REWARD} 币，{_money_feel(s['coins'])}；"
                 f"今天发币 {len(paid) + 1}/{QUIZ_DAILY_MAX} 道")
 
     @llm_tool(name="earn")
@@ -3053,7 +3429,7 @@ class FishLife(Star):
         s["earn"].append({"amount": a, "reason": reason[:60], "at": time.time()})
         s["earn"] = s["earn"][-500:]
         self._persist_state()
-        return (f"收入 {a} 币（{reason}），余额 {s['coins']}")
+        return (f"收入 {a} 币（{reason}），{_money_feel(s['coins'])}")
 
     # ---------- 玩具 ----------
     @llm_tool(name="toy_box")
@@ -3062,7 +3438,7 @@ class FishLife(Star):
         s = self.state
         self._tick(s)
         owned = s.get("toys") or {}
-        lines = [f"开心 {self._joy_now(s)}/100；手上 {s['coins']} 币"]
+        lines = [f"{_joy_feel(self._joy_now(s))}；{_money_feel(s['coins'])}"]
         play = s.get("play")
         if play:
             lines.append(f"现在手上玩着「{play.get('toy')}」")
@@ -3073,10 +3449,10 @@ class FishLife(Star):
                 continue
             uses = int(entry.get("uses", 0) or 0)
             if uses > 0:
-                have.append(f"{item['name']}（还能玩 {uses} 次，+{item['joy']} 开心）")
+                have.append(f"{item['name']}（还能玩 {uses} 次）")
             else:
                 have.append(f"{item['name']}（用完了，{item['price']} 币再买一个）")
-        lines.append("玩具：" + ("、".join(have) if have else "一个都没有，去玩具店买点"))
+        lines.append("玩具：" + ("、".join(have) if have else "一个都没有"))
         self._persist_state()
         return "；".join(lines)
 
@@ -3114,8 +3490,8 @@ class FishLife(Star):
             return why
         left = s["owner_coins"] if want_owner else s["coins"]
         who = "主人买的" if want_owner else "你自己买的"
-        return (f"买到了「{item['name']}」（{who}），{item['price']} 币，余额 {left}；"
-                f"玩一次开心 +{item['joy']}，想玩多久自己定。")
+        return (f"买到了「{item['name']}」（{who}），{item['price']} 币，{_money_feel(left, 'owner' if want_owner else 'fish')}；"
+                f"玩起来能让她开心一阵，想玩多久自己定。")
 
     @llm_tool(name="play_toy")
     async def t_play_toy(self, event: AstrMessageEvent, toy: str = ""):
@@ -3147,9 +3523,8 @@ class FishLife(Star):
         self._persist_state()
         if not res:
             return "这会儿玩不了。"
-        left, gained = res
-        return (f"拿起「{item['name']}」玩上了，开心 +{gained}（现在 {self._joy_now(s)}/100）；"
-                f"玩多久你自己定，不想玩了就 stop_play。还能玩 {left} 次。")
+        left = res[0]
+        return f"拿起了「{item['name']}」，{_joy_feel(self._joy_now(s))}。还能玩 {left} 次。"
 
     @llm_tool(name="stop_play")
     async def t_stop_play(self, event: AstrMessageEvent):
@@ -3160,7 +3535,7 @@ class FishLife(Star):
         self._persist_state()
         if not name:
             return "现在没在玩。"
-        return f"把「{name}」收起来了，开心 {self._joy_now(s)}/100。"
+        return f"把「{name}」收起来了，{_joy_feel(self._joy_now(s))}。"
 
     # ---------- 节日 ----------
     @llm_tool(name="festival_status")
@@ -3195,13 +3570,12 @@ class FishLife(Star):
         idle = s.get("idle_snapshot") or self._idle_now(s)
         self._persist_state()
         if not idle["text"]:
-            return "主人刚才还在说话，不用惦记。"
-        return (idle["text"] +
-                "可以生闷气或撒娇让他哄，但情绪别跟心里的好感冲突，气一会儿就自己消。")
+            return "主人刚才还在说话。"
+        return idle["text"]
 
     @llm_tool(name="time_now")
     async def t_time_now(self, event: AstrMessageEvent):
-        """现在几点、星期几、上午还是晚上。想知道时间就调，别自己编。"""
+        """现在几点、星期几。"""
         s = self.state
         self._tick(s)
         self._persist_state()
@@ -3246,12 +3620,11 @@ class FishLife(Star):
                 for f in FURNITURE
                 if f.get("room") == where and int(room.get(f["name"], 0) or 0) == 0
             )
-            if line:
-                grouped.append(f"{where}：{line}")
-        shop = "；".join(grouped)[:280]
-        return (f"舒服 {self._comfort_now(s)}/100；兜里 {s.get('coins', 0)} 币；手上有：" +
+            grouped.append(f"{where}：{line if line else '都买过了'}")
+        shop = "\n".join(grouped)
+        return (f"{_comfort_feel(self._comfort_now(s))}；{_money_feel(s.get('coins', 0))}；手上有：" +
                 ("、".join(have) if have else "还没有") +
-                (f"；没买过的（价格）：{shop}" if shop else "；全都买过了") + extra)
+                (f"；没买过的（价格）：\n{shop}" if shop else "；全都买过了") + extra)
 
     @llm_tool(name="buy_furniture")
     async def t_buy_furniture(self, event: AstrMessageEvent, furniture: str = "",
@@ -3360,8 +3733,71 @@ class FishLife(Star):
         self._persist_state()
         if not ok:
             return msg
-        return (msg + f" 现在{self._flower_now(s)['stage_name']}，"
-                f"记得每天来浇一次水，兜里还有 {s['coins']} 币。")
+        return msg + f" 现在是{self._flower_now(s)['stage_name']}。"
+
+    # ---------- 正在做的事 ----------
+    @llm_tool(name="start_doing")
+    async def t_start_doing(self, event: AstrMessageEvent, what: str = "", minutes: int = 20):
+        """记下自己正在做的、要离开一会儿的事（洗澡、睡觉、出门、做饭这类）。
+
+        Args:
+            what(string): 做什么，比如 洗澡、睡觉、出门
+            minutes(number): 大约要做多久，默认 20 分钟
+        """
+        s = self.state
+        self._tick(s)
+        mins = self._start_doing(s, what, minutes)
+        self._persist_state()
+        return f"记下了：正在{str(what or '忙').strip()[:20]}，约 {mins} 分钟。"
+
+    @llm_tool(name="end_doing")
+    async def t_end_doing(self, event: AstrMessageEvent):
+        """手里正在做的事做完了，结束「正在做」。"""
+        s = self.state
+        self._tick(s)
+        doing = s.get("doing")
+        what = str((doing or {}).get("what") or "")
+        self._end_doing(s)
+        self._persist_state()
+        return (f"{what}做完了。" if what else "现在没有正在做的事。")
+
+    # ---------- 运动 / 体重 ----------
+    @llm_tool(name="workout")
+    async def t_workout(self, event: AstrMessageEvent, kind: str = "跑步", minutes: float = 20):
+        """去运动一下（跑步、跳绳、游泳、羽毛球、骑车、跳舞、瑜伽、散步…）。
+
+        运动要花时间，到点自己结束，体重会掉一点点；正在运动时别重复调。
+
+        Args:
+            kind(string): 运动项目，比如 跑步、跳绳、羽毛球、散步
+            minutes(number): 做多久，默认 20 分钟
+        """
+        s = self.state
+        self._tick(s)
+        if s.get("workout"):
+            left = max(1, round((float((s.get("workout") or {}).get("until", time.time())) - time.time()) / 60))
+            self._persist_state()
+            return f"还在运动，大约还要 {left} 分钟。"
+        w = self._start_workout(s, kind, minutes)
+        self._persist_state()
+        return f"开始{kind}，大约 {w['minutes']} 分钟；到点会自己记下来。"
+
+    @llm_tool(name="weight_status")
+    async def t_weight_status(self, event: AstrMessageEvent):
+        """看看体重多少、今天运动了多少。"""
+        s = self.state
+        self._tick(s)
+        today = [
+            x for x in (s.get("workouts") or [])
+            if isinstance(x, dict) and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0) or 0)) == _today()
+        ]
+        mins = sum(int(x.get("minutes", 0) or 0) for x in today)
+        self._persist_state()
+        wk = s.get("workout")
+        now_txt = (f"正在{wk.get('kind')}，还剩约 "
+                   f"{max(1, round((float(wk.get('until', time.time())) - time.time()) / 60))} 分钟"
+                   if isinstance(wk, dict) else "现在没在运动")
+        return (f"体重 {self._weight_now(s):.1f} 公斤；今天运动 {mins} 分钟；{now_txt}。")
 
     # ---------- 可视化页面 ----------
     def _page_payload(self) -> dict:
@@ -3623,6 +4059,23 @@ class FishLife(Star):
             "flower": self._flower_now(s),
             "avatar": self._avatar_now(s),
             "comfort": self._comfort_now(s),
+            "weight": round(self._weight_now(s), 1),
+            "workout": (
+                {
+                    "kind": str((s.get("workout") or {}).get("kind") or ""),
+                    "minutes": int((s.get("workout") or {}).get("minutes", 0) or 0),
+                    "burn": int((s.get("workout") or {}).get("burn", 0) or 0),
+                    "left_min": max(1, round((float((s.get("workout") or {}).get("until", now) or now) - now) / 60)),
+                }
+                if isinstance(s.get("workout"), dict) else None
+            ),
+            "workouts_today": [
+                {"kind": x.get("kind", ""), "minutes": int(x.get("minutes", 0) or 0),
+                 "burn": int(x.get("burn", 0) or 0), "at": float(x.get("at", 0) or 0)}
+                for x in (s.get("workouts") or [])
+                if isinstance(x, dict)
+                and time.strftime("%Y-%m-%d", time.localtime(x.get("at", 0) or 0)) == _today()
+            ][-20:],
             "furniture": [
                 {
                     "name": item["name"],
@@ -4162,6 +4615,106 @@ class FishLife(Star):
         self._tick(s)
         self._persist_state()
         return json_response({"ok": True, "state": self._page_payload()})
+
+    # ---------- 给「鱼的心」主动说话看的近况（只读） ----------
+    async def fish_heart_recent_activities(self, *, since_ts: float = 0.0, limit: int = 8,
+                                           umo: str = "", is_group: bool = False,
+                                           now_ts: float = 0.0) -> list:
+        """鱼之心的外部活动协议：返回小鱼生活里最近发生的事，只读，不改状态。
+
+        它用来让主动说话时能顺口提到她刚吃了什么、买了什么、在玩什么。
+        """
+        s = self.state if isinstance(getattr(self, "state", None), dict) else {}
+        now = float(now_ts or time.time())
+        since = float(since_ts or 0) or (now - 12 * 3600)
+        items = []
+
+        def add(ts, kind, title, summary="", ongoing=False, key=""):
+            try:
+                ts = float(ts or 0)
+            except (TypeError, ValueError):
+                return
+            if ts <= 0 or ts < since or ts > now + 300:
+                return
+            title = str(title or "").strip()[:56]
+            summary = str(summary or "").strip()[:96]
+            if not title and not summary:
+                return
+            items.append({
+                "id": f"fishlife:{key or title}:{int(ts // 300)}",
+                "source": "小鱼生活",
+                "kind": "activity",
+                "title": title,
+                "summary": summary,
+                "ts": ts,
+                "ongoing": bool(ongoing),
+            })
+
+        # 吃过的饭
+        for m in s.get("meals") or []:
+            if not isinstance(m, dict):
+                continue
+            add(m.get("at"), "activity", f"吃了{m.get('food', '东西')}",
+                "自己买的" if m.get("paid_by", "fish") == "fish" else "主人请的",
+                key=f"meal:{m.get('food', '')}")
+        # 还在路上的 / 正在吃的外卖
+        for o in s.get("orders") or []:
+            if not isinstance(o, dict) or o.get("done") or o.get("for_cat"):
+                continue
+            if o.get("eating"):
+                state = "正在吃"
+            elif o.get("cooking"):
+                state = "正在煮"
+            elif o.get("picked"):
+                state = "拿到了，等会儿吃"
+            elif o.get("arrived"):
+                state = "送到了，还没拿"
+            else:
+                state = "还在路上"
+            add(o.get("at"), "activity", f"点了{o.get('food', '外卖')}", state,
+                ongoing=True, key=f"order:{o.get('food', '')}")
+        # 最近买的家具/玩具/花种
+        for x in reversed((s.get("ledger") or [])[-150:]):
+            if not isinstance(x, dict) or x.get("dir") != "out":
+                continue
+            note = str(x.get("note") or "")
+            for prefix, word in (("家具：", "买了家具"), ("玩具：", "买了玩具"), ("花种：", "买了种子")):
+                if note.startswith(prefix):
+                    add(x.get("at"), "activity", f"{word}{note[len(prefix):]}",
+                        key=f"buy:{note}")
+                    break
+        # 正在玩的玩具
+        play = s.get("play")
+        if isinstance(play, dict) and play.get("toy"):
+            add(play.get("since"), "activity", f"在玩{play.get('toy')}", ongoing=True,
+                key=f"play:{play.get('toy')}")
+        # 花开了
+        fl = s.get("flower")
+        if isinstance(fl, dict):
+            if fl.get("bloomed_at"):
+                add(fl.get("bloomed_at"), "activity", f"{fl.get('type', '花')}开了",
+                    key=f"flower:{fl.get('type', '')}")
+            else:
+                add(fl.get("planted_at"), "activity", f"种了一盆{fl.get('type', '花')}",
+                    key=f"plant:{fl.get('type', '')}")
+        # 家具坏了
+        for b in s.get("broken_furniture") or []:
+            if isinstance(b, dict):
+                add(b.get("at"), "activity", f"{b.get('name', '家具')}用坏了",
+                    key=f"broken:{b.get('name', '')}")
+
+        items.sort(key=lambda x: x["ts"], reverse=True)
+        out = []
+        seen = set()
+        for it in items:
+            k = (it.get("id"), it.get("title"))
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(it)
+            if len(out) >= max(1, int(limit or 8)):
+                break
+        return out
 
     async def terminate(self) -> None:
         for task in list(getattr(self, "_delivery_tasks", {}).values()):
