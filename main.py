@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import math
 import operator
@@ -53,10 +54,29 @@ AUTO_EAT_MINUTES = 1      # 拿到后多久自己开吃
 HUNGER_PER_HOUR = 5       # 每小时掉多少饱腹
 INITIAL_SATIETY = 70      # 初始饱腹度
 INITIAL_WEIGHT = 45.0     # 初始体重（kg）
-WEIGHT_FLOOR = 35.0
+WEIGHT_FLOOR = 25.0
 EXERCISE_RATE = {
     "跑步": 9, "慢跑": 9, "跳绳": 10, "游泳": 8, "羽毛球": 6, "骑车": 7, "骑行": 7,
     "跳舞": 5, "瑜伽": 3, "散步": 4, "走路": 4, "健身": 6, "健身操": 6, "平板支撑": 5, "篮球": 7,
+    "乒乓球": 5, "排球": 5, "足球": 8, "网球": 7, "爬山": 7, "徒步": 6, "滑板": 6,
+    "轮滑": 6, "踢毽子": 5, "呼啦圈": 5, "拉伸": 2, "俯卧撑": 6, "仰卧起坐": 5,
+    "街舞": 6, "拉丁舞": 6, "普拉提": 4, "跆拳道": 8, "飞盘": 5, "爬楼梯": 8, "快走": 5,
+}
+EXERCISE_KINDS = (
+    "跑步", "跳绳", "游泳", "羽毛球", "骑车", "跳舞", "瑜伽", "散步", "健身操", "平板支撑",
+    "篮球", "乒乓球", "排球", "足球", "网球", "爬山", "徒步", "滑板", "轮滑", "踢毽子",
+    "呼啦圈", "拉伸", "俯卧撑", "仰卧起坐", "街舞", "拉丁舞", "普拉提", "跆拳道", "飞盘", "爬楼梯",
+)
+EXERCISE_ALIASES = ("慢跑", "骑行", "走路", "健身", "快走")
+# 两字片段复读检测的常见词，避免「主人」「今天」这种天天说的词误报
+REPEAT_STOP2 = {
+    "主人", "小鱼", "今天", "明天", "昨天", "什么", "怎么", "这个", "那个", "一下", "不是",
+    "可以", "没有", "就是", "还是", "真的", "现在", "时候", "已经", "因为", "所以", "但是",
+    "然后", "我们", "你们", "他们", "起来", "出来", "回来", "一起", "这样", "那样", "不会",
+    "不用", "有点", "还有", "感觉", "自己", "东西", "事情", "知道", "刚才", "老师", "学校",
+    "上课", "下课", "放学", "吃饭", "喝水", "睡觉", "起床", "晚安", "早安", "早上", "晚上",
+    "中午", "下午", "上午", "好的", "嗯嗯", "哈哈", "嘿嘿", "其实", "只是", "反正", "应该",
+    "可能", "觉得", "看到", "听到", "说话", "告诉", "开心", "舒服", "运动", "体重", "外卖",
 }
 
 
@@ -425,8 +445,41 @@ WEATHER_POOL = {
 MONTH_TEMP = {1: (-6, 6), 2: (-3, 9), 3: (4, 15), 4: (10, 22), 5: (15, 27),
               6: (20, 31), 7: (24, 35), 8: (23, 34), 9: (18, 28), 10: (12, 22),
               11: (5, 15), 12: (-4, 7)}
-WEATHER_ICON = {"晴": "☀️", "多云": "⛅", "阴": "☁️", "小雨": "🌧️", "大雨": "🌧️",
-                "雷阵雨": "⛈️", "小雪": "🌨️", "大风": "🌬️", "雾": "🌫️", "闷热": "🥵"}
+WEATHER_ICON = {"晴": "☀️", "多云": "⛅", "阴": "☁️", "小雨": "🌧️", "中雨": "🌧️", "大雨": "🌧️",
+                "雷阵雨": "⛈️", "小雪": "🌨️", "大雪": "🌨️", "大风": "🌬️", "雾": "🌫️", "闷热": "🥵"}
+LIVE_WEATHER_TTL = 1800
+LIVE_WEATHER_FAIL_TTL = 300
+OPEN_METEO_GEO = "https://geocoding-api.open-meteo.com/v1/search"
+OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
+
+
+def _open_meteo_kind(code):
+    """Open-Meteo 的 WMO 天气代码 → 插件里的天气名字。"""
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        c = -1
+    if c == 0:
+        return "晴", WEATHER_ICON["晴"]
+    if c in (1, 2):
+        return "多云", WEATHER_ICON["多云"]
+    if c == 3:
+        return "阴", WEATHER_ICON["阴"]
+    if c in (45, 48):
+        return "雾", WEATHER_ICON["雾"]
+    if c in (51, 53, 55, 56, 57, 61, 80):
+        return "小雨", WEATHER_ICON["小雨"]
+    if c in (63, 66, 67, 81):
+        return "中雨", WEATHER_ICON["中雨"]
+    if c in (65, 82):
+        return "大雨", WEATHER_ICON["大雨"]
+    if c in (71, 73, 77, 85, 86):
+        return "小雪", WEATHER_ICON["小雪"]
+    if c == 75:
+        return "大雪", WEATHER_ICON["大雪"]
+    if c in (95, 96, 99):
+        return "雷阵雨", WEATHER_ICON["雷阵雨"]
+    return "多云", WEATHER_ICON["多云"]
 
 
 def season_of(day: str = "") -> str:
@@ -472,7 +525,7 @@ def make_weather(day: str):
     low = base - rng.randint(2, 5)
     high = base + rng.randint(2, 5)
     return {"date": day, "season": season, "kind": kind, "low": int(low), "high": int(high),
-            "icon": WEATHER_ICON.get(kind, "🌤️")}
+            "icon": WEATHER_ICON.get(kind, "🌤️"), "source": "generated", "place": ""}
 
 
 def now_temp(w: dict) -> int:
@@ -1221,6 +1274,70 @@ def lookup(food: str):
     return _price_unknown(_clean(f))
 
 
+def _brought_food_from_text(text: str) -> str:
+    """主人说「给你带了X」时，从话里认出菜单上的菜名。"""
+    raw = str(text or "")
+    if not raw or ("带" not in raw and "捎" not in raw):
+        return ""
+    # 不是“已经带了”的语气：问句、打算/以后、否定句都不算
+    if re.search(r"(?:想|打算|准备|要不要|下次|改天|明天|后天|以后|回头|等会|等会儿|一会儿|如果|要是)[^，。！？]{0,8}(?:带|捎)", raw):
+        return ""
+    if re.search(r"(?:带|捎)[^，。！？]{0,8}(?:吗|嘛|么|？|\?|呢)", raw):
+        return ""
+    if re.search(r"(?:没|没有|不|别|不用|不必)(?:有)?(?:带|捎)", raw):
+        return ""
+    names = []
+    for item in ITEMS:
+        names.append(item[0])
+        names.extend(item[1])
+    try:
+        for f in festival_foods():
+            names.append(str(f.get("name") or ""))
+    except Exception:
+        pass
+    names = [n for n in dict.fromkeys(names) if n]
+    names.sort(key=len, reverse=True)
+    for name in names:
+        idx = raw.find(name)
+        if idx < 0:
+            continue
+        head = raw[max(0, idx - 14):idx]
+        tail = raw[idx + len(name):idx + len(name) + 1]
+        if tail and ("\u4e00" <= tail <= "\u9fff" or tail.isalnum()) and tail not in "给来去吃喝了的吧呀啊哦呢和跟与还也快刚好真太不没先就都一":
+            continue
+        if re.search(
+            r"(?:带|捎)(?:回来|回|来)?(?:了)?(?:的)?"
+            r"(?:一袋|一盒|一包|一瓶|一杯|一碗|一盘|一份|一点儿|一点|些|份|个|袋|盒|包|瓶|杯|碗|盘|串|只|根|颗|块|片)?$",
+            head,
+        ):
+            return name
+    # 菜单里没有的也能带：从「给你带了 X」「我带回来了 X」里抠出 X
+    m = re.search(r"(?:带|捎)(?:回来|回|来)?(?:了|的)?", raw)
+    if not m:
+        return ""
+    rest = str(raw[m.end():]).strip()
+    rest = re.sub(
+        r"^(?:一袋|一盒|一包|一瓶|一杯|一碗|一盘|一份|一点儿|一点|些|份|个|袋|盒|包|瓶|杯|碗|盘|串|只|根|颗|块|片)",
+        "", rest,
+    )
+    if rest.startswith("点") and len(rest) > 2:
+        rest = rest[1:]
+    food = re.split(
+        r"(?:回来|回去|给你|给小鱼|给米|给她|给|吃|喝|去|来|了|啦|呀|哦|呢|啊|吧|吗|哈|的|[，。！？,.!?\s])",
+        rest,
+    )[0].strip()
+    if not food or len(food) > 12:
+        return ""
+    if food[0] in "你我他她它大家去来回去吃喝看玩买":
+        return ""
+    if food in {"伞", "书", "本", "包", "药", "花", "笔", "表", "鞋", "帽", "衣", "裤",
+                "车", "猫", "狗", "人", "事", "活", "钱", "币", "卡", "手机", "电脑",
+                "钥匙", "钱包", "充电器", "文件", "消息", "话", "作业", "东西", "行李",
+                "包裹", "快递", "朋友", "同学", "老师", "家人", "孩子", "花束", "一束花"}:
+        return ""
+    return food
+
+
 def _parse_ids(v) -> set:
     """把配置里的「123, 456」或列表变成集合。"""
     if isinstance(v, (list, tuple, set)):
@@ -1606,7 +1723,7 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.4.98")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.8.8")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -1615,6 +1732,7 @@ class FishLife(Star):
         self.owner_ids = owners or set(DEFAULT_OWNER_IDS)
         self.state = _load() or {}
         self._delivery_tasks = {}
+        self._auto_life_task = None
         try:
             self._mtime = os.stat(STATE_FILE).st_mtime
         except OSError:
@@ -1652,12 +1770,20 @@ class FishLife(Star):
             if not _o.get("done") and float(_o.get("eta", 0)) > time.time():
                 self._schedule_delivery(_o)
         self._register_web_apis()
+        self._ensure_auto_life_task()
 
     def _conf(self, key, default=None):
         try:
             return self.config.get(key, default)
         except Exception:
             return default
+
+    def _initial_weight(self):
+        try:
+            w = float(self._conf("initial_weight", INITIAL_WEIGHT))
+        except (TypeError, ValueError):
+            w = INITIAL_WEIGHT
+        return max(30.0, min(120.0, round(w, 2)))
 
     # ---------- 外卖自动送达 ----------
     def _order_key(self, o):
@@ -1728,10 +1854,18 @@ class FishLife(Star):
         s.setdefault("doing_done", None)
         s.setdefault("doing_note_sig", "")
         s.setdefault("recent_replies", [])
-        s.setdefault("weight", INITIAL_WEIGHT)
+        s.setdefault("journal", [])
+        s.setdefault("plans", [])
+        s.setdefault("auto_life", {})
+        s.setdefault("recent_by_chat", {})
+        s.setdefault("weight", self._initial_weight())
+        # 还没运动过时允许在设置里调整「初始体重」
+        if not s.get("workouts") and not s.get("weight_log"):
+            s["weight"] = self._initial_weight()
         s.setdefault("workout", None)
         s.setdefault("workout_note_sig", "")
         s.setdefault("workouts", [])
+        s.setdefault("weight_log", [])
         s.setdefault("weather", None)
         s.setdefault("last_talk", 0)
         s.setdefault("last_talk_text", "")
@@ -2136,21 +2270,27 @@ class FishLife(Star):
         mins = max(0, int((time.time() - last) / 60))
         if mins < 8:
             return {"minutes": mins, "text": "", "level": 0}
-        if mins < 20:
-            text = "主人有一会儿没说话了。"
+        if mins < 25:
+            text = "主人刚才有一会儿没说话。"
             level = 1
-        elif mins < 45:
-            text = "主人半个多小时没说话了。"
+        elif mins < 50:
+            text = "主人刚才隔了半个多小时才说话。"
             level = 2
-        elif mins < 120:
-            text = "主人一个多小时没说话了。"
+        elif mins < 70:
+            text = "主人刚才隔了快一个小时才说话。"
             level = 3
-        elif mins < 360:
-            text = "主人好几个小时没说话了。"
+        elif mins < 130:
+            text = "主人刚才隔了一个多小时才说话。"
             level = 4
+        elif mins < 240:
+            text = "主人刚才隔了两个多小时才说话。"
+            level = 5
+        elif mins < 420:
+            text = "主人刚才隔了好几个小时才说话。"
+            level = 6
         else:
-            text = "主人已经大半天没说话了。"
-            level = 4
+            text = "主人刚才隔了大半天才说话。"
+            level = 7
         return {"minutes": mins, "text": text, "level": level}
 
     def _touch_talk(self, s, text: str):
@@ -2174,8 +2314,128 @@ class FishLife(Star):
                 f"{time.strftime('%H:%M', lt)}")
 
     # ---------- 天气 ----------
+    def _weather_live_enabled(self):
+        v = self._conf("live_weather_enabled", False)
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on", "开")
+        return bool(v)
+
+    def _weather_live_cfg(self):
+        city = str(self._conf("weather_city", "") or "").strip()
+        lat = str(self._conf("weather_lat", "") or "").strip()
+        lon = str(self._conf("weather_lon", "") or "").strip()
+        return city, lat, lon
+
+    def _fetch_open_meteo_sync(self, city, lat, lon, timeout=5):
+        """同步请求 Open-Meteo（免费免 key）：先按城市查经纬度，再取今天的天气。"""
+        import json as _json
+        import urllib.parse
+        import urllib.request
+        headers = {"User-Agent": "astrbot-plugin-fishlife/1.0"}
+        place = str(city or "").strip()
+        if lat is None or lon is None:
+            q = urllib.parse.urlencode({
+                "name": place, "count": 1, "language": "zh", "format": "json",
+            })
+            req = urllib.request.Request(OPEN_METEO_GEO + "?" + q, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                geo = _json.loads(resp.read().decode("utf-8"))
+            rows = geo.get("results") or []
+            if not rows:
+                return None
+            lat = rows[0].get("latitude")
+            lon = rows[0].get("longitude")
+            place = rows[0].get("name") or place
+        q = urllib.parse.urlencode({
+            "latitude": lat, "longitude": lon,
+            "current": "temperature_2m,weather_code",
+            "daily": "temperature_2m_max,temperature_2m_min",
+            "timezone": "Asia/Shanghai", "forecast_days": 1,
+        })
+        req = urllib.request.Request(OPEN_METEO_FORECAST + "?" + q, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+        cur = data.get("current") or {}
+        daily = data.get("daily") or {}
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        now_t = cur.get("temperature_2m")
+        if now_t is None:
+            return None
+        high = highs[0] if highs else now_t
+        low = lows[0] if lows else now_t
+        kind, icon = _open_meteo_kind(cur.get("weather_code", 0))
+        return {
+            "lat": lat, "lon": lon, "place": place,
+            "kind": kind, "icon": icon,
+            "low": int(round(float(low))), "high": int(round(float(high))),
+            "now": int(round(float(now_t))),
+            "source": "live", "fetched": time.time(),
+        }
+
+    async def _refresh_live_weather(self, s, force=False):
+        """打开实时天气并填了城市/经纬度时，拉一次今天的实时天气；失败就安静退回虚拟天气。"""
+        if not self._weather_live_enabled():
+            return None
+        city, lat_s, lon_s = self._weather_live_cfg()
+        if not city and not (lat_s and lon_s):
+            return None
+        cfg_key = city or f"{lat_s},{lon_s}"
+        now_ts = time.time()
+        live = s.get("live_weather") if isinstance(s.get("live_weather"), dict) else {}
+        if (not force and live.get("date") == _today()
+                and live.get("place_cfg") == cfg_key
+                and now_ts - float(live.get("fetched", 0) or 0) < LIVE_WEATHER_TTL):
+            return live
+        fail = s.get("live_weather_fail") if isinstance(s.get("live_weather_fail"), dict) else {}
+        if (not force and fail.get("cfg") == cfg_key
+                and now_ts - float(fail.get("at", 0) or 0) < LIVE_WEATHER_FAIL_TTL):
+            return (live if live.get("date") == _today()
+                    and live.get("place_cfg") == cfg_key else None)
+        lat = lon = None
+        if lat_s and lon_s:
+            try:
+                lat, lon = float(lat_s), float(lon_s)
+            except (TypeError, ValueError):
+                lat = lon = None
+        try:
+            timeout = max(2, min(20, int(self._conf("weather_timeout", 5) or 5)))
+        except (TypeError, ValueError):
+            timeout = 5
+        try:
+            loop = asyncio.get_running_loop()
+            res = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None, self._fetch_open_meteo_sync, city, lat, lon, timeout
+                ),
+                timeout=timeout + 2,
+            )
+        except Exception as exc:
+            logger.warning(f"[fishlife] 实时天气请求失败，先用虚拟天气: {exc!r}")
+            s["live_weather_fail"] = {"cfg": cfg_key, "at": now_ts}
+            res = None
+        if not res:
+            s["live_weather_fail"] = {"cfg": cfg_key, "at": now_ts}
+            return (live if live.get("date") == _today()
+                    and live.get("place_cfg") == cfg_key else None)
+        res.update({"date": _today(), "season": season_of(_today()), "place_cfg": cfg_key})
+        s["live_weather"] = res
+        s["live_weather_fail"] = {}
+        return res
+
     def _weather_now(self, s):
         day = _today()
+        city, lat_s, lon_s = self._weather_live_cfg()
+        live_off = not self._weather_live_enabled() or not (city or (lat_s and lon_s))
+        live = s.get("live_weather")
+        cfg_key = city or f"{lat_s},{lon_s}"
+        if (not live_off and isinstance(live, dict)
+                and live.get("date") == day and live.get("source") == "live"
+                and live.get("place_cfg") == cfg_key):
+            w = dict(live)
+            w["month"] = int(day[5:7])
+            w["day"] = int(day[8:10])
+            return w
         w = s.get("weather")
         if not isinstance(w, dict) or w.get("date") != day:
             w = make_weather(day)
@@ -2184,6 +2444,8 @@ class FishLife(Star):
         w["now"] = now_temp(w)
         w["month"] = int(day[5:7])
         w["day"] = int(day[8:10])
+        w["source"] = w.get("source", "generated")
+        w["place"] = w.get("place", "")
         return w
 
     # ---------- 结算 ----------
@@ -2269,6 +2531,7 @@ class FishLife(Star):
                     "price": int(o.get("price", 0)),
                     "at": min(now, float(o.get("eat_ready") or now)),
                     "paid_by": o.get("paid_by", "fish"),
+                    "brought": bool(o.get("brought")),
                     "spent": o.get("spent") or {},
                 })
                 s["meals"] = s["meals"][-300:]
@@ -2409,8 +2672,9 @@ class FishLife(Star):
             events.append(f"（今天的 {allowance} 币到账了，{_money_feel(s['coins'])}）")
 
         now = time.time()
-        if isinstance(s.get("doing"), dict) and now >= float(s["doing"].get("until", 0) or 0):
-            self._end_doing(s)
+        _doing = s.get("doing")
+        if isinstance(_doing, dict) and now >= float(_doing.get("until", 0) or 0):
+            self._end_doing(s, now)
         if isinstance(s.get("workout"), dict) and now >= float(s["workout"].get("until", 0) or 0):
             _w = self._finish_workout(s, now)
             if _w:
@@ -2530,11 +2794,31 @@ class FishLife(Star):
         s["doing_note_sig"] = ""
         return mins
 
-    def _end_doing(self, s):
+    def _end_doing(self, s, now=None):
+        now = time.time() if now is None else now
         doing = s.get("doing")
         s["doing"] = None
-        if isinstance(doing, dict) and doing.get("what"):
-            s["doing_done"] = {"what": doing.get("what"), "at": time.time()}
+        if isinstance(doing, dict):
+            _pid = str(doing.get("plan_id") or "")
+            if _pid:
+                for p in s.get("plans") or []:
+                    if isinstance(p, dict) and str(p.get("id") or "") == _pid:
+                        p["done"] = True
+                        p["done_at"] = now
+                        break
+            # 自己独处时生成的那条手札，做完才真正记进来
+            if doing.get("journal"):
+                s.setdefault("journal", []).append({
+                    "at": now,
+                    "text": str(doing.get("journal") or "")[:300],
+                    "mood": str(doing.get("mood") or "")[:12],
+                    "activity": str(doing.get("what") or "")[:20],
+                    "auto": True,
+                    "plan_id": _pid,
+                })
+                s["journal"] = s["journal"][-200:]
+            if doing.get("what"):
+                s["doing_done"] = {"what": doing.get("what"), "at": now}
         s["doing_note_sig"] = ""
 
     def _doing_now(self, s):
@@ -2578,9 +2862,30 @@ class FishLife(Star):
         s["workouts"] = (s.get("workouts") or [])[-40:] + [{
             "kind": str(w.get("kind") or "运动"), "minutes": mins, "burn": burn, "at": now,
         }]
+        s["weight_log"] = (s.get("weight_log") or [])[-50:] + [{
+            "at": now, "weight": round(self._weight_now(s), 2),
+        }]
         s["workout"] = None
         s["workout_note_sig"] = ""
         return w
+
+    def _reply_scope(self, event):
+        """按会话分开记她的最近回复，别让群聊和私聊互相影响复读检测。"""
+        if event is None:
+            return ""
+        for attr in ("unified_msg_origin", "umo"):
+            v = getattr(event, attr, None)
+            if v:
+                return str(v)
+        fn = getattr(event, "get_sender_id", None)
+        if callable(fn):
+            try:
+                v = fn()
+                if v and not inspect.isawaitable(v):
+                    return "sid:" + str(v)
+            except Exception:
+                pass
+        return ""
 
     @on_llm_response()
     async def note_doing(self, event=None, resp=None):
@@ -2599,20 +2904,53 @@ class FishLife(Star):
             elif self._wash_going(text) and not doing:
                 self._start_doing(s, "洗澡", 20)
                 changed = True
-            # 自己记最后几条回复，复读检测不依赖调用方给的上下文
-            rr = s.get("recent_replies")
-            if not isinstance(rr, list):
-                rr = []
-                s["recent_replies"] = rr
+            # 自己记最后几条回复（按会话分开记），复读检测不依赖调用方给的上下文
             short = text[:500]
-            if not rr or rr[-1] != short:
+            scope = self._reply_scope(event)
+            if scope:
+                by_chat = s.get("recent_by_chat")
+                if not isinstance(by_chat, dict):
+                    by_chat = {}
+                    s["recent_by_chat"] = by_chat
+                rr = by_chat.get(scope)
+                if not isinstance(rr, list):
+                    rr = []
+                # 原样重复也要记下来，不然「她每次说一模一样的话」反而检测不到
                 rr.append(short)
-                s["recent_replies"] = rr[-6:]
-                changed = True
+                by_chat[scope] = rr[-12:]
+                # 旧字段只留最近一次，给升级前没有分会话的兜底用
+                s["recent_replies"] = by_chat[scope]
+            else:
+                rr = s.get("recent_replies")
+                if not isinstance(rr, list):
+                    rr = []
+                rr.append(short)
+                s["recent_replies"] = rr[-12:]
+            changed = True
             if changed:
                 self._persist_state()
         except Exception:
             pass
+
+    def _add_brought(self, s, name, for_cat=False):
+        """主人自己把东西带来了：不花钱、不配送，直接算「主人带的」在她手上。"""
+        price, gain = lookup(name)
+        now = time.time()
+        order = {
+            "id": f"b{time.time_ns()}",
+            "food": name, "price": 0, "gain": gain,
+            "at": now, "eta": now, "done": False,
+            "paid_by": "owner", "brought": True,
+            "spent": {"self": 0, "from_owner": 0},
+            "for_cat": bool(for_cat or is_cat_food(name)),
+            "ingredients": [], "custom_base": "", "raw": False,
+            "arrived": True, "arrived_at": now,
+            "picked": True, "picked_at": now,
+            "auto_eat_at": now + AUTO_EAT_MINUTES * 60,
+            "auto_feed_at": now + AUTO_EAT_MINUTES * 60,
+        }
+        s["orders"].append(order)
+        return order
 
     def _orders_sig(self, s):
         """给当前所有外卖拍个「状态指纹」，用来判断要不要把进度再告诉她。"""
@@ -2644,6 +2982,8 @@ class FishLife(Star):
 
     @staticmethod
     def _payer_label(o) -> str:
+        if o.get("brought"):
+            return "主人带的"
         return "主人请的" if o.get("paid_by") == "owner" else "你自己买的"
 
     def _quiz_today(self, s):
@@ -2722,8 +3062,8 @@ class FishLife(Star):
             return m.get(key)
         return getattr(m, key, None)
 
-    def _repeat_sentence(self, req):
-        """最近 5 条助手消息里反复出现的同一句/片段，没有就返回空串。"""
+    def _repeat_sentence(self, req, event=None):
+        """最近 10 条助手消息里反复出现的同一句/片段，没有就返回空串。"""
         items = self._history_items(req)
         texts = []
         for m in reversed(items):
@@ -2736,16 +3076,27 @@ class FishLife(Star):
             c = str(c or "")
             if c:
                 texts.append(c)
-            if len(texts) >= 5:
+            if len(texts) >= 10:
                 break
-        # 再叠上我们自己记的最后几条回复（AstrBot 上下文接口不一定带历史）
-        own = (getattr(self, "state", None) or {}).get("recent_replies")
+        # 自己记着最近几条回复（AstrBot 上下文接口不一定带历史）。
+        # 自己记的够用就优先用它，避免和上下文里的同一条重复计数；
+        # 同一句原样出现两次也要算两条，不能去重。
+        _state = getattr(self, "state", None) or {}
+        own = None
+        if event is not None:
+            _scope = self._reply_scope(event)
+            _by = _state.get("recent_by_chat")
+            if _scope and isinstance(_by, dict):
+                own = _by.get(_scope)
+        if not isinstance(own, list):
+            own = _state.get("recent_replies")
         if isinstance(own, list):
-            for c in reversed(own[-5:]):
-                c = str(c or "")
-                if c and c not in texts:
-                    texts.append(c)
-        texts = texts[:5]
+            own_texts = [str(c or "") for c in own[-10:] if str(c or "").strip()]
+            if len(own_texts) >= 2:
+                texts = own_texts
+            elif not texts:
+                texts = own_texts
+        texts = texts[:10]
         if len(texts) < 2:
             return ""
         counts = {}
@@ -2770,15 +3121,18 @@ class FishLife(Star):
                 if c:
                     segs.append(c)
             segments.append(segs)
-        for n in range(8, 2, -1):
+        for n in range(8, 1, -1):
             cnt = {}
             for segs in segments:
                 grams = set()
                 for c in segs:
                     for i in range(max(0, len(c) - n + 1)):
                         g = c[i:i + n]
-                        if len(set(g)) >= 3:
-                            grams.add(g)
+                        if len(set(g)) < (2 if n == 2 else 3):
+                            continue
+                        if n == 2 and (g in REPEAT_STOP2 or g[::-1] in REPEAT_STOP2):
+                            continue
+                        grams.add(g)
                 for g in grams:
                     cnt[g] = cnt.get(g, 0) + 1
             best = sorted(
@@ -2799,6 +3153,7 @@ class FishLife(Star):
         if req is None:
             return
         try:
+            self._ensure_auto_life_task()
             s = self.state
             self._tick(s)
             lines = []
@@ -2836,6 +3191,24 @@ class FishLife(Star):
                             lines.append(f"刚才那单已经改记成主人请的了，退了她 {price} 币。")
                 except Exception:
                     pass
+            # 主人说「给你带了糖炒栗子」：不是点外卖，直接记成主人自己带的。
+            if event is not None:
+                try:
+                    _text = _message_text(event)
+                    _sid = await _sender_id(event)
+                    if _sid in self.owner_ids and _text:
+                        _food = _brought_food_from_text(_text)
+                        if _food:
+                            _key = f"{_today()}|{_text.strip()[:60]}"
+                            _seen = s.get("brought_auto") or {}
+                            if _seen.get("key") != _key:
+                                self._add_brought(s, _food, is_cat_food(_food))
+                                s["brought_auto"] = {
+                                    "key": _key, "food": _food, "at": time.time()
+                                }
+                except Exception:
+                    pass
+
             order_lines = []
             for o in s.get("orders", []):
                 if o.get("done"):
@@ -2873,6 +3246,12 @@ class FishLife(Star):
                     order_lines.append(
                         f"「{o.get('food')}」是生的（{self._payer_label(o)}），已经拿回来了，"
                         f"得自己煮（cook），不能直接吃。"
+                    )
+                elif o.get("brought") and o.get("picked"):
+                    left = max(1, round((float(o.get("auto_eat_at", now)) - now) / 60))
+                    order_lines.append(
+                        f"「{o.get('food')}」是主人自己带来的，不是外卖，已经在她手上；"
+                        f"约 {left} 分钟后她自己会吃，不用调 pickup。"
                     )
                 elif o.get("picked"):
                     if o.get("raw") and o.get("cooked"):
@@ -2953,6 +3332,13 @@ class FishLife(Star):
                     lines.append(f"【状态】正在运动：{wk.get('kind', '运动')}（剩余约 {left} 分钟）")
                     s["workout_note_sig"] = wsig
 
+            exercise_words3 = ("运动", "跑", "跳", "游泳", "羽毛", "骑", "舞", "瑜伽", "散步", "走", "健身", "平板", "篮球", "锻炼", "瘦", "体重")
+            if not isinstance(wk, dict) and any(w in _txt for w in exercise_words3):
+                lines.append(
+                    "【运动】可以调 workout 去做，项目有：" + "、".join(EXERCISE_KINDS)
+                    + "（慢跑、骑行、走路、健身、快走这些叫法也算），时长自己定。"
+                )
+
             done = s.get("doing_done")
             if isinstance(done, dict) and not doing:
                 age = now - float(done.get("at", 0) or 0)
@@ -2999,11 +3385,34 @@ class FishLife(Star):
                 s["festival_remind"] = _today()
 
             # 如果最近几条回复里同一句反复出现（不管是谁塞的），直接点出来让她换一句。
-            _rep = self._repeat_sentence(req)
+            _rep = self._repeat_sentence(req, event)
             if _rep:
                 lines.append(
-                    f"【别重复】你最近几轮反复提到「{_rep}」，这轮别再绕着这句话说，"
-                    f"换个说法或换个话题。"
+                    f"【别重复】你最近几轮反复提到「{_rep}」，这轮别再绕着这件事说，"
+                    f"同义改写也算重复；换个话题，或者直接答主人刚说的。"
+                )
+
+            # 天气：平时不每轮塞（免得她翻来覆去提天气），但主人聊到天气/出门/上学/运动这些时，
+            # 给一份今天的准确天气，免得她拿记忆里旧的「零下七度」来说。
+            wx_words = ("天气", "气温", "温度", "冷", "热", "下雨", "下雪", "雨", "雪", "伞",
+                        "刮风", "风", "雾", "出门", "路上", "上学", "放学", "回家", "上课", "下课",
+                        "穿", "外套", "羽绒", "冻", "冰", "晴", "阴", "运动")
+            if any(x in _txt for x in wx_words):
+                await self._refresh_live_weather(s)
+                _w = self._weather_now(s)
+                _src = f"（实时：{_w.get('place') or '本地'}）" if _w.get("source") == "live" else ""
+                lines.append(
+                    f"【天气】今天{_src}{_w['kind']}，{_w['low']}～{_w['high']}℃，现在约 {_w['now']}℃；"
+                    f"以这条为准，别用记忆里旧的温度。"
+                )
+
+            # 说到安排 / 在做什么 / 手札时，告诉她有这些自己的工具；平时不塞
+            note_words = ("干嘛", "做什么", "计划", "打算", "日程", "安排", "手札", "日记",
+                          "无聊", "闲", "写点", "记录")
+            if any(x in _txt for x in note_words):
+                lines.append(
+                    "【自己的事】可以用 plan_add 记打算、plan_status 看日程、plan_done 标记做完；"
+                    "write_journal 写手札、read_journal 翻最近的手札。"
                 )
 
             # 家具/舒服值不每轮塞进提示词——天天带着家具数说话，她会翻来覆去提家具；
@@ -3018,8 +3427,14 @@ class FishLife(Star):
                 "主人说「你自己点 / 花你自己的钱 / 算你请」时，花小鱼自己的钱。"
             )
             say_rule = ("【说法】舒服、饱腹、开心、手头钱这些不用报数字，用你自己的话说就行；"
-                        "工具里给的只是状态参考，怎么说你定。")
-            notes = "【外卖提醒】" + clock + legend + payer_rule + say_rule
+                        "工具里给的只是状态参考，怎么说你定。"
+                        "【别复读】吃/喝完了、正在做、刚做完、小约定、惊喜这些，主人没问就别主动报；"
+                        "同一件事换个说法反复说也算重复。")
+            # 谁付钱这条只在有外卖或主人提到点单时才贴，平时省 token
+            _pay_hint = payer_rule if (
+                s.get("orders") or wants_food or "点" in _txt or "请" in _txt
+            ) else ""
+            notes = "【外卖提醒】" + clock + legend + _pay_hint + say_rule
             if lines:
                 notes += " " + " ".join(lines)
             # 动态内容（时间、倒计时、本轮订单）作为临时内容部件挂在请求上，
@@ -3128,6 +3543,39 @@ class FishLife(Star):
             f"已下单：{name}（{who}），{price} 币，{_money_feel(balance, 'owner' if paid_by == 'owner' else 'fish')}，"
             f"约 {DELIVERY_MINUTES} 分钟后送达{tail}"
         )
+
+    @llm_tool(name="bring_food")
+    async def t_bring(self, event: AstrMessageEvent, food: str = "", for_cat: bool = False):
+        """主人自己带东西来给她/米，不是点外卖：不扣钱、不用等配送，标签写「主人带的」。
+
+        主人说「给你带了糖炒栗子」「我带回来了烤红薯」「给米带了猫条」时调用；
+        不认识的菜也能带，直接用 bring_food。主人只是说「我给你点/我请」不算带。
+
+        Args:
+            food(string): 带了什么，比如 糖炒栗子、烤红薯、猫条
+            for_cat(boolean): 是不是给米带的
+        """
+        sid = await _sender_id(event)
+        if sid not in self.owner_ids:
+            return "只有主人能自己带东西来。"
+        s = self.state
+        self._tick(s)
+        name = (food or "").strip()
+        if not name:
+            self._persist_state()
+            return "带了什么？"
+        # 自动识别刚记过一次的同一句话，模型再调 bring_food 时不要再记一遍
+        _text = _message_text(event)
+        _key = f"{_today()}|{_text.strip()[:60]}"
+        _seen = s.get("brought_auto") or {}
+        if _text and _seen.get("key") == _key and time.time() - float(_seen.get("at", 0) or 0) < 120:
+            self._persist_state()
+            return f"主人刚才自己带了{_seen.get('food') or name}来，已经记下了。"
+        order = self._add_brought(s, name, bool(for_cat) or is_cat_food(name))
+        self._persist_state()
+        if order["for_cat"]:
+            return f"主人自己带了{name}来，是给米的，不是外卖，不用等配送。"
+        return f"主人自己带了{name}来，不是外卖，不用等；已经在她手上，{AUTO_EAT_MINUTES} 分钟后她自己会吃。"
 
     @llm_tool(name="owner_pay_back")
     async def t_owner_pay_back(self, event: AstrMessageEvent, food: str = ""):
@@ -3564,7 +4012,7 @@ class FishLife(Star):
 
     @llm_tool(name="time_sense")
     async def t_time_sense(self, event: AstrMessageEvent):
-        """主人多久没说话了；闷归闷，别跟心里的好感打架。"""
+        """主人多久没说话了。"""
         s = self.state
         self._tick(s)
         idle = s.get("idle_snapshot") or self._idle_now(s)
@@ -3589,6 +4037,7 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        await self._refresh_live_weather(s)
         w = self._weather_now(s)
         self._persist_state()
         return (f"今天是{w['month']}月{w['day']}日，{w['season']}天。"
@@ -3746,6 +4195,16 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        doing = s.get("doing")
+        if isinstance(doing, dict) and float(doing.get("until", 0) or 0) > time.time():
+            left = max(1, round((float(doing.get("until", 0) or 0) - time.time()) / 60))
+            self._persist_state()
+            return f"现在正在{doing.get('what') or '忙'}，约还剩 {left} 分钟，先做完再换。"
+        workout = s.get("workout")
+        if isinstance(workout, dict) and float(workout.get("until", 0) or 0) > time.time():
+            left = max(1, round((float(workout.get("until", 0) or 0) - time.time()) / 60))
+            self._persist_state()
+            return f"现在正在运动（{workout.get('kind') or '运动'}），约还剩 {left} 分钟，先运动完再说。"
         mins = self._start_doing(s, what, minutes)
         self._persist_state()
         return f"记下了：正在{str(what or '忙').strip()[:20]}，约 {mins} 分钟。"
@@ -3769,7 +4228,7 @@ class FishLife(Star):
         运动要花时间，到点自己结束，体重会掉一点点；正在运动时别重复调。
 
         Args:
-            kind(string): 运动项目，比如 跑步、跳绳、羽毛球、散步
+            kind(string): 运动项目：跑步、跳绳、游泳、羽毛球、骑车、跳舞、瑜伽、散步、健身操、平板支撑、篮球、乒乓球、排球、足球、网球、爬山、徒步、滑板、轮滑、踢毽子、呼啦圈、拉伸、俯卧撑、仰卧起坐、街舞、拉丁舞、普拉提、跆拳道、飞盘、爬楼梯（慢跑、骑行、走路、健身、快走也算）
             minutes(number): 做多久，默认 20 分钟
         """
         s = self.state
@@ -3778,6 +4237,11 @@ class FishLife(Star):
             left = max(1, round((float((s.get("workout") or {}).get("until", time.time())) - time.time()) / 60))
             self._persist_state()
             return f"还在运动，大约还要 {left} 分钟。"
+        doing = s.get("doing")
+        if isinstance(doing, dict) and float(doing.get("until", 0) or 0) > time.time():
+            left = max(1, round((float(doing.get("until", 0) or 0) - time.time()) / 60))
+            self._persist_state()
+            return f"现在正在{doing.get('what') or '忙'}，约还剩 {left} 分钟，先做完再运动。"
         w = self._start_workout(s, kind, minutes)
         self._persist_state()
         return f"开始{kind}，大约 {w['minutes']} 分钟；到点会自己记下来。"
@@ -3798,6 +4262,119 @@ class FishLife(Star):
                    f"{max(1, round((float(wk.get('until', time.time())) - time.time()) / 60))} 分钟"
                    if isinstance(wk, dict) else "现在没在运动")
         return (f"体重 {self._weight_now(s):.1f} 公斤；今天运动 {mins} 分钟；{now_txt}。")
+
+    # ---------- 生活手札 / 日程 ----------
+    def _plan_date(self, raw=""):
+        d = str(raw or "").strip()
+        if not d or d in ("今天", "今日", "today"):
+            return _today()
+        if d in ("明天", "明日"):
+            return _shift(_today(), 1)
+        if d in ("后天",):
+            return _shift(_today(), 2)
+        try:
+            return time.strftime("%Y-%m-%d", time.strptime(d.replace("/", "-").replace(".", "-"), "%Y-%m-%d"))
+        except (TypeError, ValueError):
+            return _today()
+
+    @llm_tool(name="write_journal")
+    async def t_write_journal(self, event: AstrMessageEvent, text: str = "", mood: str = ""):
+        """写一条生活手札：自己今天做了什么、想了什么，用她自己的话记下来。
+
+        Args:
+            text(string): 手札内容
+            mood(string): 当时心情，可留空
+        """
+        s = self.state
+        self._tick(s)
+        text = str(text or "").strip()[:800]
+        if not text:
+            self._persist_state()
+            return "想写点什么？"
+        s.setdefault("journal", []).append({
+            "at": time.time(), "text": text, "mood": str(mood or "").strip()[:16],
+        })
+        s["journal"] = s["journal"][-200:]
+        self._persist_state()
+        return "写进手札了。"
+
+    @llm_tool(name="read_journal")
+    async def t_read_journal(self, event: AstrMessageEvent, count: float = 3):
+        """翻看自己最近写的手札。"""
+        s = self.state
+        self._tick(s)
+        n = max(1, min(10, int(count or 3)))
+        rows = [x for x in (s.get("journal") or []) if isinstance(x, dict)][-n:]
+        self._persist_state()
+        if not rows:
+            return "手札还是空的。"
+        return "；".join(
+            f"{time.strftime('%m月%d日 %H:%M', time.localtime(x.get('at', 0) or 0))}"
+            f"{('（' + str(x.get('mood')) + '）') if x.get('mood') else ''}：{x.get('text', '')}"
+            for x in rows
+        )
+
+    @llm_tool(name="plan_add")
+    async def t_plan_add(self, event: AstrMessageEvent, text: str = "", date: str = ""):
+        """给自己记一条日程 / 打算。
+
+        Args:
+            text(string): 要做什么
+            date(string): 哪天，留空=今天；可写 今天/明天/后天/2026-12-26
+        """
+        s = self.state
+        self._tick(s)
+        text = str(text or "").strip()[:200]
+        if not text:
+            self._persist_state()
+            return "想安排什么？"
+        plans = s.setdefault("plans", [])
+        pid = f"p{time.time_ns()}"
+        plans.append({
+            "id": pid, "date": self._plan_date(date), "text": text,
+            "start": "", "end": "", "done": False, "at": time.time(),
+        })
+        s["plans"] = plans[-200:]
+        self._persist_state()
+        return f"记下了：{self._plan_date(date)} {text}"
+
+    @llm_tool(name="plan_status")
+    async def t_plan_status(self, event: AstrMessageEvent, date: str = ""):
+        """看某天的日程（默认今天）。"""
+        s = self.state
+        self._tick(s)
+        d = self._plan_date(date)
+        rows = [x for x in (s.get("plans") or [])
+                if isinstance(x, dict) and str(x.get("date") or "") == d]
+        self._persist_state()
+        if not rows:
+            return f"{d} 没有安排。"
+        return "；".join(
+            f"[{'✓' if x.get('done') else ' '}] "
+            + (f"{x.get('start')}–{x.get('end')} " if x.get("start") or x.get("end") else "")
+            + f"{x.get('text', '')}" for x in rows
+        )
+
+    @llm_tool(name="plan_done")
+    async def t_plan_done(self, event: AstrMessageEvent, plan_id: str = ""):
+        """把一条日程标记完成；plan_id 可以填 plan_status 里的编号，或者一段文字。"""
+        s = self.state
+        self._tick(s)
+        key = str(plan_id or "").strip()
+        hit = None
+        for x in reversed(s.get("plans") or []):
+            if not isinstance(x, dict):
+                continue
+            if key and (x.get("id") == key or key in str(x.get("text") or "")):
+                hit = x
+                break
+        if hit is None:
+            self._persist_state()
+            return "没找到那条日程。"
+        hit["done"] = True
+        hit["done_at"] = time.time()
+        self._persist_state()
+        return f"做完了：{hit.get('text', '')}"
 
     # ---------- 可视化页面 ----------
     def _page_payload(self) -> dict:
@@ -3960,6 +4537,7 @@ class FishLife(Star):
                 "price": int(o.get("price", 0)),
                 "gain": int(o.get("gain", 0)),
                 "paid_by": o.get("paid_by", "fish"),
+                "brought": bool(o.get("brought")),
                 "for_cat": for_cat,
                 "left_min": left_min,
                 "left_seconds": left,
@@ -4011,7 +4589,7 @@ class FishLife(Star):
                 "cookable": is_cookable(item["name"]),
             })
 
-        orders_now = [x for x in pending if not x.get("eating")]
+        orders_now = [x for x in pending if not x.get("eating") and not x.get("brought")]
         eating_now = [x for x in pending if x.get("eating")]
 
         play = s.get("play")
@@ -4037,6 +4615,7 @@ class FishLife(Star):
                 "joy": int(item["joy"]),
                 "price": int(item["price"]),
             })
+        _fest_toy_names = {x["name"] for x in festival_toys()}
         toy_menu = [
             {
                 "name": item["name"],
@@ -4044,9 +4623,48 @@ class FishLife(Star):
                 "joy": int(item["joy"]),
                 "uses": int(item["uses"]),
                 "owned": int((owned.get(item["name"]) or {}).get("uses", 0) or 0),
+                "festival": item["name"] in _fest_toy_names,
             }
             for item in list(TOY_ITEMS) + festival_toys()
         ]
+
+        # 节日限定单独一份：只在节日当天有；页面单独一块「节日限定」显示
+        _fest = festival_today()
+        festival_payload = None
+        if _fest:
+            _f_foods = []
+            _seen_food = set()
+            for n, _pr, _g in _festival_goods("food"):
+                if n in _seen_food:
+                    continue
+                _seen_food.add(n)
+                _p, _gain = lookup(n)
+                _f_foods.append({
+                    "name": n, "price": int(_p), "gain": int(_gain),
+                    "eat_min": eat_minutes(n), "festival": True,
+                    "cookable": is_cookable(n),
+                })
+            _f_furn = [
+                {
+                    "name": x["name"], "price": int(x["price"]),
+                    "comfort": int(x["comfort"]), "room": x.get("room", ""),
+                    "note": x.get("note", ""), "festival": True,
+                }
+                for x in festival_furniture()
+            ]
+            _f_toys = [
+                {
+                    "name": x["name"], "price": int(x["price"]),
+                    "joy": int(x["joy"]), "uses": int(x["uses"]),
+                    "owned": int((owned.get(x["name"]) or {}).get("uses", 0) or 0),
+                    "festival": True,
+                }
+                for x in festival_toys()
+            ]
+            festival_payload = {
+                "name": _fest["name"], "acts": _fest.get("acts", []),
+                "foods": _f_foods, "furniture": _f_furn, "toys": _f_toys,
+            }
 
         return {
             "coins": int(s.get("coins", 0)),
@@ -4060,6 +4678,36 @@ class FishLife(Star):
             "avatar": self._avatar_now(s),
             "comfort": self._comfort_now(s),
             "weight": round(self._weight_now(s), 1),
+            "doing": (
+                {
+                    "what": str((s.get("doing") or {}).get("what") or ""),
+                    "left_min": max(1, round((float((s.get("doing") or {}).get("until", now) or now) - now) / 60)),
+                }
+                if isinstance(s.get("doing"), dict) else None
+            ),
+            "journal": [
+                {"at": float(x.get("at", 0) or 0), "text": str(x.get("text") or ""),
+                 "mood": str(x.get("mood") or ""), "activity": str(x.get("activity") or "")}
+                for x in (s.get("journal") or []) if isinstance(x, dict)
+            ][-30:],
+            "auto_life": {
+                "enabled": self._auto_life_enabled(),
+                "count_today": int((s.get("auto_life") or {}).get("count", 0) or 0)
+                if str((s.get("auto_life") or {}).get("day") or "") == _today() else 0,
+                "last_at": float((s.get("auto_life") or {}).get("last_at", 0) or 0),
+                "last_activity": str((s.get("auto_life") or {}).get("last_activity") or ""),
+            },
+            "plans": [
+                {"id": str(x.get("id") or ""), "date": str(x.get("date") or ""),
+                 "text": str(x.get("text") or ""), "done": bool(x.get("done")),
+                 "start": str(x.get("start") or ""), "end": str(x.get("end") or ""),
+                 "at": float(x.get("at", 0) or 0)}
+                for x in (s.get("plans") or []) if isinstance(x, dict)
+            ][-60:],
+            "weight_log": [
+                {"at": float(x.get("at", 0) or 0), "weight": round(float(x.get("weight", 0) or 0), 1)}
+                for x in (s.get("weight_log") or []) if isinstance(x, dict)
+            ][-10:],
             "workout": (
                 {
                     "kind": str((s.get("workout") or {}).get("kind") or ""),
@@ -4086,6 +4734,7 @@ class FishLife(Star):
                     "where": str((s.get("placement") or {}).get(item["name"], "") or ""),
                     "room": str(item.get("room", "")),
                     "note": str(item.get("note", "")),
+                    "festival": str(item.get("note", "")) == "节日限定",
                     "life_days": round(self._furniture_life_hours(item["name"]) / 24.0, 1),
                     "left_days": round(max(
                         [float(p.get("left", 0) or 0) / 24.0
@@ -4096,10 +4745,7 @@ class FishLife(Star):
                 for item in list(FURNITURE) + festival_furniture()
             ],
             "weather": self._weather_now(s),
-            "festival": (
-                {"name": festival_today()["name"], "acts": festival_today().get("acts", [])}
-                if festival_today() else None
-            ),
+            "festival": festival_payload,
             "playing": playing_now,
             "toybox": toybox,
             "toy_menu": toy_menu,
@@ -4112,13 +4758,16 @@ class FishLife(Star):
             "ledger": list(reversed(ledger[-60:])),
             "activity": activity,
             "today": {
+                "date": today,
                 "bought": today_bought,
                 "food_pending": [
                     {
                         "food": o.get("food", ""),
                         "price": int(o.get("price", 0) or 0),
                         "paid_by": o.get("paid_by", "fish"),
+                        "brought": bool(o.get("brought")),
                         "status": ("正在吃" if o.get("eating") else
+                                   "主人带的" if o.get("brought") else
                                    "拿到了" if o.get("picked") else
                                    "到了" if o.get("arrived") else "在路上"),
                         "at": float(o.get("at", 0) or 0),
@@ -4136,6 +4785,7 @@ class FishLife(Star):
                         "price": int(m.get("price", 0)),
                         "at": m.get("at", 0),
                         "paid_by": m.get("paid_by", "fish"),
+                        "brought": bool(m.get("brought")),
                     }
                     for m in reversed(meals_today[-30:])
                 ],
@@ -4256,6 +4906,8 @@ class FishLife(Star):
     async def api_overview(self):
         if request is None:
             return error_response("页面接口不可用")
+        self._ensure_auto_life_task()
+        await self._refresh_live_weather(self.state)
         return json_response({"ok": True, "state": self._page_payload()})
 
     async def api_owner_wallet(self):
@@ -4716,7 +5368,489 @@ class FishLife(Star):
                 break
         return out
 
+    # ---------- 她自己的时间（独处） ----------
+    def _auto_life_enabled(self):
+        v = self._conf("auto_life_enabled", True)
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "no", "off", "关", "停")
+        return bool(v)
+
+    def _auto_life_hours(self):
+        try:
+            raw = str(self._conf("auto_life_hours", "0-24") or "0-24")
+            m = re.match(r"^\s*(\d{1,2})\s*[-~到]\s*(\d{1,2})\s*$", raw)
+            if not m:
+                return 8, 23
+            return int(m.group(1)) % 24, int(m.group(2)) % 24
+        except Exception:
+            return 8, 23
+
+    def _auto_life_hours_ok(self):
+        start, end = self._auto_life_hours()
+        if start == end:
+            return True
+        h = time.localtime().tm_hour
+        if start < end:
+            return start <= h < max(end, start + 1)
+        return h >= start or h < end
+
+    def _auto_life_daily_plan_enabled(self):
+        v = self._conf("auto_life_daily_plan", True)
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "no", "off", "关", "停")
+        return bool(v)
+
+    def _auto_life_int(self, key, default, lo, hi):
+        try:
+            return max(lo, min(hi, int(float(self._conf(key, default) or default))))
+        except (TypeError, ValueError):
+            return default
+
+    def _ensure_auto_life_task(self):
+        if not self._auto_life_enabled():
+            return
+        task = getattr(self, "_auto_life_task", None)
+        if task is not None and not task.done():
+            return
+        try:
+            self._auto_life_task = asyncio.create_task(
+                self._auto_life_loop(), name="fishlife-auto-life"
+            )
+            logger.info("[fishlife] 她的独处时间已启动")
+        except RuntimeError:
+            pass
+
+    def _owner_umo_guess(self):
+        try:
+            getc = getattr(self.context, "get_config", None)
+            cfg = getc() if callable(getc) else {}
+            get = getattr(cfg, "get", None)
+            if not callable(get):
+                return ""
+            platforms = get("platform", []) or []
+            pids = []
+            for p in platforms:
+                if isinstance(p, dict) and p.get("enable", True) and p.get("id"):
+                    pids.append(str(p["id"]))
+            ids = [str(x) for x in (get("admins_id", []) or []) if str(x)]
+            ids += sorted(self.owner_ids)
+            if pids and ids:
+                return f"{pids[0]}:FriendMessage:{ids[0]}"
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _persona_text(obj):
+        if obj is None:
+            return ""
+        if isinstance(obj, str):
+            return obj.strip()
+        if isinstance(obj, dict):
+            for k in ("system_prompt", "prompt", "content", "text"):
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+        for attr in ("system_prompt", "prompt", "content", "text"):
+            v = getattr(obj, attr, None)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        if isinstance(obj, (tuple, list)):
+            for x in obj:
+                t = FishLife._persona_text(x)
+                if t:
+                    return t
+        return ""
+
+    async def _auto_life_persona(self, umo):
+        pm = getattr(self.context, "persona_manager", None)
+        if pm is None:
+            return ""
+        fn = getattr(pm, "resolve_selected_persona", None)
+        if callable(fn) and umo:
+            try:
+                # 这个会话自己绑定的 person_id（拿不到就交给默认解析）
+                conv_pid = None
+                try:
+                    cm = getattr(self.context, "conversation_manager", None) or getattr(self.context, "conversations", None)
+                    if cm is not None:
+                        cid_fn = getattr(cm, "get_curr_conversation_id", None)
+                        get_fn = getattr(cm, "get_conversation", None)
+                        if callable(cid_fn) and callable(get_fn):
+                            cid = cid_fn(umo)
+                            if inspect.isawaitable(cid):
+                                cid = await cid
+                            if cid:
+                                conv = get_fn(umo, cid)
+                                if inspect.isawaitable(conv):
+                                    conv = await conv
+                                conv_pid = (conv.get("persona_id")
+                                            if isinstance(conv, dict)
+                                            else getattr(conv, "persona_id", None))
+                except Exception:
+                    conv_pid = None
+                params = inspect.signature(fn).parameters
+                kw = {"umo": umo}
+                if "platform_name" in params:
+                    kw["platform_name"] = str(umo).split(":", 1)[0]
+                if "conversation_persona_id" in params:
+                    kw["conversation_persona_id"] = conv_pid
+                out = fn(**kw)
+                if inspect.isawaitable(out):
+                    out = await out
+                row = out[1] if isinstance(out, (tuple, list)) and len(out) > 1 else out
+                txt = self._persona_text(row)
+                if txt:
+                    return txt
+            except Exception:
+                pass
+        fn = getattr(pm, "get_default_persona_v3", None)
+        if callable(fn):
+            for args in (((umo,) if umo else ()), ()):
+                try:
+                    out = fn(*args)
+                    if inspect.isawaitable(out):
+                        out = await out
+                    txt = self._persona_text(out)
+                    if txt:
+                        return txt
+                except Exception:
+                    continue
+        try:
+            txt = self._persona_text(getattr(pm, "selected_default_persona_v3", None))
+            if txt:
+                return txt
+        except Exception:
+            pass
+        return ""
+
+    async def _auto_life_provider(self, umo):
+        ctx = self.context
+        for name in ("get_using_provider_async", "get_using_provider"):
+            fn = getattr(ctx, name, None)
+            if not callable(fn):
+                continue
+            try:
+                res = fn(umo) if umo else fn()
+                if inspect.isawaitable(res):
+                    res = await res
+                if res is not None:
+                    return res
+            except TypeError:
+                try:
+                    res = fn()
+                    if inspect.isawaitable(res):
+                        res = await res
+                    if res is not None:
+                        return res
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        return None
+
+    async def _auto_life_call_llm(self, prompt, system_prompt, umo):
+        provider = await self._auto_life_provider(umo)
+        if provider is None:
+            return ""
+        kwargs = {"prompt": prompt}
+        if system_prompt:
+            kwargs["system_prompt"] = system_prompt
+        try:
+            resp = await asyncio.wait_for(provider.text_chat(**kwargs), timeout=60)
+        except TypeError:
+            resp = await asyncio.wait_for(
+                provider.text_chat(
+                    contexts=[{"role": "user", "content": prompt}],
+                    system_prompt=system_prompt or "",
+                ),
+                timeout=60,
+            )
+        text = getattr(resp, "completion_text", "") or ""
+        if not text:
+            text = str(resp or "")
+        return str(text).strip()
+
+    async def _auto_life_make_plan(self, s, umo, sys_prompt, now):
+        """她给自己排今天的日程（每天第一次、且今天还没有日程时）。"""
+        al = s.get("auto_life") if isinstance(s.get("auto_life"), dict) else {}
+        if str(al.get("planned_day") or "") == _today():
+            return []
+        today_plans = [
+            p for p in (s.get("plans") or [])
+            if isinstance(p, dict) and str(p.get("date") or "") == _today()
+            and str(p.get("text") or "").strip()
+        ]
+        if today_plans:
+            al["planned_day"] = _today()
+            s["auto_life"] = al
+            return today_plans
+        w = self._weather_now(s)
+        prompt = (
+            "这是你给自己排今天的日程：现在没人指挥你，你想怎么过今天？\n"
+            f"现在是{self._clock_text()}，{w.get('kind')}，{w.get('low')}～{w.get('high')}℃。\n"
+            f"你现在的状态：{_satiety_feel(self._satiety_now(s))}，{_joy_feel(self._joy_now(s))}，"
+            f"{_comfort_feel(self._comfort_now(s))}，体重 {self._weight_now(s):.1f} 公斤。\n"
+            "从早到晚给自己排 3～5 段时间（每段 20～180 分钟）；已经过去的时间不要排。"
+            "可以排学习、运动、休息、爱好、发呆、陪主人、想主人，或者任何你想做的；"
+            "也可以给自己留空白。\n"
+            "只回一个 JSON，不要解释，不要对主人说话：\n"
+            '{"plans":[{"start":"08:00","end":"09:00","text":"做的事，不超过20字"}]}'
+        )
+        try:
+            raw = await self._auto_life_call_llm(prompt, sys_prompt, umo)
+        except Exception as exc:
+            logger.warning(f"[fishlife] 自己排日程 LLM 调用失败: {exc!r}")
+            return []
+        if not raw:
+            return []
+        clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I)
+        m = re.search(r"\{.*\}", clean, flags=re.S)
+        if not m:
+            return []
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            try:
+                obj = ast.literal_eval(m.group(0))
+            except Exception:
+                return []
+        rows = obj.get("plans") if isinstance(obj, dict) else None
+        if not isinstance(rows, list):
+            return []
+        plan_rows = []
+        hm = re.compile(r"^(\d{1,2}):(\d{2})$")
+        for i, x in enumerate(rows[:8]):
+            if not isinstance(x, dict):
+                continue
+            text = str(x.get("text") or "").strip()[:80]
+            if not text:
+                continue
+            start = str(x.get("start") or "").strip()
+            end = str(x.get("end") or "").strip()
+            ms, me = hm.match(start), hm.match(end)
+            if not ms or not me:
+                continue
+            sm = int(ms.group(1)) * 60 + int(ms.group(2))
+            em = int(me.group(1)) * 60 + int(me.group(2))
+            if int(ms.group(1)) > 23 or int(me.group(1)) > 23 or int(ms.group(2)) > 59 or int(me.group(2)) > 59:
+                continue
+            if sm >= em:
+                continue
+            _lt = time.localtime(now)
+            if em <= _lt.tm_hour * 60 + _lt.tm_min:
+                continue
+            start = f"{int(ms.group(1)):02d}:{ms.group(2)}"
+            end = f"{int(me.group(1)):02d}:{me.group(2)}"
+            plan_rows.append({
+                "id": f"a{time.time_ns()}{i}",
+                "date": _today(), "text": text,
+                "start": start, "end": end,
+                "done": False, "at": now, "auto": True,
+            })
+        if not plan_rows:
+            return []
+        plan_rows.sort(key=lambda x: x["start"])
+        s["plans"] = ((s.get("plans") or []) + plan_rows)[-200:]
+        al["planned_day"] = _today()
+        al["plan_at"] = now
+        s["auto_life"] = al
+        self._persist_state()
+        logger.info("[fishlife] 给自己排了今天的日程：%d 段", len(plan_rows))
+        return plan_rows
+
+    def _auto_life_busy(self, s, now=None):
+        now = time.time() if now is None else now
+        for key in ("doing", "workout"):
+            x = s.get(key)
+            if isinstance(x, dict) and float(x.get("until", 0) or 0) > now:
+                return True
+        return False
+
+    async def _auto_life_once(self):
+        """她自己决定做一件事，写进手札，并开始「正在做」；不向主人发消息。"""
+        s = self.state
+        self._tick(s)
+        now = time.time()
+        if self._auto_life_busy(s, now):
+            return False
+        umo = self._owner_umo_guess()
+        sys_prompt = await self._auto_life_persona(umo)
+        try:
+            await self._refresh_live_weather(s)
+        except Exception:
+            pass
+        w = self._weather_now(s)
+        if self._auto_life_daily_plan_enabled():
+            await self._auto_life_make_plan(s, umo, sys_prompt, now)
+            if self._auto_life_busy(s, time.time()):
+                return False
+        plans = [
+            p for p in (s.get("plans") or [])
+            if isinstance(p, dict) and str(p.get("date") or "") == _today()
+            and not p.get("done") and str(p.get("text") or "").strip()
+        ]
+        plan_lines = "\n".join(
+            f"- [{p.get('id')}] "
+            + (f"{p.get('start')}–{p.get('end')} " if p.get("start") or p.get("end") else "")
+            + f"{str(p.get('text') or '')[:80]}"
+            for p in plans
+        ) or "（今天没有安排）"
+        recent = [
+            str(x.get("text") or "") for x in (s.get("journal") or [])
+            if isinstance(x, dict) and x.get("text")
+        ][-3:]
+        recent_txt = "；".join(x[:80] for x in recent) or "（还没有）"
+        last_talk = float(s.get("last_talk", 0) or 0)
+        owner_active = bool(last_talk and now - last_talk < 300)
+        if owner_active:
+            owner_line = f"主人刚才还在跟你说话（{str(s.get('last_talk_text') or '')[:60]}）。\n"
+        else:
+            owner_line = "主人这会儿没来找你。\n"
+        prompt = (
+            "这是你自己的时间：主人有没有在跟你说话，你都可以按自己的节奏过日子；"
+            "做什么、做多久，你自己定，不需要谁安排。\n"
+            f"现在是{self._clock_text()}，{w.get('kind')}，{w.get('low')}～{w.get('high')}℃。\n"
+            f"{owner_line}"
+            f"你现在的状态：{_satiety_feel(self._satiety_now(s))}，{_joy_feel(self._joy_now(s))}，"
+            f"{_comfort_feel(self._comfort_now(s))}，体重 {self._weight_now(s):.1f} 公斤。\n"
+            f"今天还没做完的日程：\n{plan_lines}\n"
+            f"最近的手札：{recent_txt}\n"
+            "你自己决定接下来的 10～60 分钟想做什么——看书、听歌、画画、写作业、复习、运动、"
+            "整理房间、养花、玩玩具、写手札、发呆、休息，或者和主人/等主人/想主人，或任何别的你想做的。\n"
+            "如果正好做上面某条日程，把它的编号填进 plan_id；没有就留空。\n"
+            "只回一个 JSON，不要解释，不要对主人说话：\n"
+            '{"activity":"做的事，不超过16字","minutes":20,"mood":"心情，不超过6字",'
+            '"journal":"用你自己的第一人称写一两句你做了什么、想了什么，不超过120字；'
+            '不要编造和主人的对话","plan_id":""}'
+        )
+        try:
+            raw = await self._auto_life_call_llm(prompt, sys_prompt, umo)
+        except Exception as exc:
+            logger.warning(f"[fishlife] 独处时间 LLM 调用失败: {exc!r}")
+            return False
+        if not raw:
+            logger.info("[fishlife] 独处时间没有可用模型或没返回内容")
+            return False
+        clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I)
+        m = re.search(r"\{.*\}", clean, flags=re.S)
+        if not m:
+            logger.warning("[fishlife] 独处时间返回不是 JSON：%s", clean[:120])
+            return False
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            try:
+                obj = ast.literal_eval(m.group(0))
+            except Exception:
+                logger.warning("[fishlife] 独处时间 JSON 解析失败：%s", m.group(0)[:120])
+                return False
+        if not isinstance(obj, dict):
+            return False
+        activity = str(obj.get("activity") or "").strip()[:20]
+        journal = str(obj.get("journal") or "").strip()[:300]
+        mood = str(obj.get("mood") or "").strip()[:12]
+        if not activity and not journal:
+            return False
+        if not activity:
+            activity = "自己的事"
+        try:
+            minutes = max(10, min(60, int(float(obj.get("minutes") or 20))))
+        except (TypeError, ValueError):
+            minutes = 20
+        pid = str(obj.get("plan_id") or "").strip()
+        chosen_plan = None
+        for p in plans:
+            if pid and str(p.get("id") or "") == pid:
+                chosen_plan = p
+                break
+        if chosen_plan is None:
+            # 模型没填 plan_id 时，按活动名对上日程
+            for p in plans:
+                pt = str(p.get("text") or "")
+                if pt and (pt == activity or activity in pt or pt in activity):
+                    chosen_plan = p
+                    break
+        if self._auto_life_busy(s, time.time()):
+            return False
+        apply_now = time.time()
+        s["doing"] = {
+            "what": activity, "started": apply_now, "until": apply_now + minutes * 60,
+            "plan_id": str(chosen_plan.get("id") or "") if chosen_plan else "",
+            "journal": journal or activity, "mood": mood,
+        }
+        s["doing_note_sig"] = ""
+        s["doing_done"] = None
+        al = s.get("auto_life") if isinstance(s.get("auto_life"), dict) else {}
+        if str(al.get("day") or "") != _today():
+            al = {"day": _today(), "count": 0}
+        al["count"] = int(al.get("count", 0) or 0) + 1
+        al["last_at"] = apply_now
+        al["last_activity"] = activity
+        al["last_plan"] = str(chosen_plan.get("text") or "")[:80] if chosen_plan else ""
+        s["auto_life"] = al
+        self._persist_state()
+        logger.info(
+            "[fishlife] 独处时间：%s（%s 分钟）%s",
+            activity, minutes, f"；排上日程「{chosen_plan.get('text')}」" if chosen_plan else "",
+        )
+        return True
+
+    async def _auto_life_loop(self):
+        await asyncio.sleep(20)
+        while True:
+            try:
+                if not self._auto_life_enabled():
+                    await asyncio.sleep(300)
+                    continue
+                s = self.state
+                self._tick(s)
+                now = time.time()
+                day = _today()
+                al = s.get("auto_life") if isinstance(s.get("auto_life"), dict) else {}
+                if not al.get("last_at"):
+                    al = {"day": day, "count": 0, "last_at": now}
+                    s["auto_life"] = al
+                    self._persist_state()
+                if str(al.get("day") or "") != day:
+                    al.update({"day": day, "count": 0})
+                    s["auto_life"] = al
+                interval = self._auto_life_int("auto_life_interval", 60, 15, 720)
+                max_day = self._auto_life_int("auto_life_max_per_day", 12, 1, 24)
+                min_idle = self._auto_life_int("auto_life_min_idle", 0, 0, 720)
+                if not self._auto_life_hours_ok():
+                    await asyncio.sleep(120)
+                    continue
+                if int(al.get("count", 0) or 0) >= max_day:
+                    await asyncio.sleep(300)
+                    continue
+                if now - float(al.get("last_at", 0) or 0) < interval * 60:
+                    await asyncio.sleep(60)
+                    continue
+                last_talk = float(s.get("last_talk", 0) or 0)
+                if last_talk and (now - last_talk) < min_idle * 60:
+                    await asyncio.sleep(60)
+                    continue
+                ok = await self._auto_life_once()
+                if not ok:
+                    al["last_at"] = now
+                    s["auto_life"] = al
+                    self._persist_state()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f"[fishlife] 独处时间循环出错: {exc!r}")
+            await asyncio.sleep(60)
+
     async def terminate(self) -> None:
+        task = getattr(self, "_auto_life_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._auto_life_task = None
         for task in list(getattr(self, "_delivery_tasks", {}).values()):
             task.cancel()
         self._delivery_tasks = {}

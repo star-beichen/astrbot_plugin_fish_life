@@ -16,5 +16,77 @@
     "description": "每天自动到账的零花（设 0 关闭）",
     "hint": "默认 20。不想让她每天自动拿钱就填 0；只有你说「给你 X 币」时才给钱。",
     "default": 20
+  },
+  "initial_weight": {
+    "type": "float",
+    "description": "初始体重（公斤）",
+    "hint": "默认 45。还没运动过时，改这里体重会跟着变；运动过后按消耗慢慢变，不再回到初始值。范围 30–120。",
+    "default": 45.0
+  },
+  "live_weather_enabled": {
+    "type": "bool",
+    "description": "用实时天气（Open-Meteo，免费免 key）",
+    "hint": "默认关。打开并填城市或经纬度后天气用实时数据；请求失败自动退回虚拟天气。",
+    "default": false
+  },
+  "weather_city": {
+    "type": "string",
+    "description": "实时天气城市（如 北京、上海）",
+    "hint": "用 Open-Meteo 查；填了城市就不用经纬度。",
+    "default": ""
+  },
+  "weather_lat": {
+    "type": "string",
+    "description": "纬度（可选）",
+    "hint": "填了纬度和经度就用这个，不按城市查；例如 39.90",
+    "default": ""
+  },
+  "weather_lon": {
+    "type": "string",
+    "description": "经度（可选）",
+    "hint": "例如 116.40",
+    "default": ""
+  },
+  "weather_timeout": {
+    "type": "int",
+    "description": "实时天气请求超时（秒）",
+    "hint": "默认 5。",
+    "default": 5
+  },
+  "auto_life_enabled": {
+    "type": "bool",
+    "description": "她自己的独处时间（默认开）",
+    "hint": "默认开。关掉就不会自己安排；每次会调用一次模型。",
+    "default": true
+  },
+  "auto_life_interval": {
+    "type": "int",
+    "description": "独处时间间隔（分钟）",
+    "hint": "默认 60。无论主人在不在，每隔这么久她自己过一小段；调小更勤（最低 15），调大省费用。",
+    "default": 60
+  },
+  "auto_life_max_per_day": {
+    "type": "int",
+    "description": "每天最多自己过几次",
+    "hint": "默认 6（范围 1–24）。",
+    "default": 12
+  },
+  "auto_life_hours": {
+    "type": "string",
+    "description": "独处时间允许的时段",
+    "hint": "默认 0-24（全天）。支持 23-7 这种跨夜写法；不想她半夜活动就改成 8-23。",
+    "default": "0-24"
+  },
+  "auto_life_min_idle": {
+    "type": "int",
+    "description": "至少多久没找她才开始独处（分钟）",
+    "hint": "默认 0（不管你有没有找她，她都按自己的时间过）。想只在你安静时她才自己活动，就调大。",
+    "default": 0
+  },
+  "auto_life_daily_plan": {
+    "type": "bool",
+    "description": "自己排今天的日程",
+    "hint": "默认开。每天第一次自己的时间，她会用当前人设给自己排 3～5 段时间；如果你已经手动给她排了今天的事，就不覆盖。",
+    "default": true
   }
 }
