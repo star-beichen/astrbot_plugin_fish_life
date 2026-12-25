@@ -194,7 +194,7 @@ button { cursor: pointer; }
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 12px;
   margin-top: 18px;
 }
@@ -606,6 +606,8 @@ button { cursor: pointer; }
   .food { padding: 9px; }
   .food__name { font-size: 12.5px; }
   .panel__head--wrap { align-items: flex-start; }
+  .tabs { gap: 2px; padding: 3px; }
+  .tab { padding: 8px 4px; gap: 3px; font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -741,6 +743,11 @@ button { cursor: pointer; }
 .meal-row__who { flex: none; color: var(--muted); font-size: 11px; }
 .meal-row__price { flex: none; color: var(--gold); font-size: 12px; font-variant-numeric: tabular-nums; }
 .meal-empty { margin: 4px 0; color: var(--muted); font-size: 13px; }
+.journal-list { display: grid; gap: 10px; }
+.journal-row { padding: 11px 13px; background: var(--surface-2); border-radius: 14px; }
+.journal-row__meta { color: var(--muted); font-size: 11.5px; margin-bottom: 5px; }
+.journal-row__text { font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.journal-row--done .journal-row__text { color: var(--muted); text-decoration: line-through; }
 .hero__actions--sub { margin-top: 7px; }
 #mealDialogList { max-height: 52vh; overflow-y: auto; }
 
@@ -1410,7 +1417,7 @@ body {
     /* 分页 */
     .tabs {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       gap: 4px;
       margin: 12px 0 14px;
       padding: 4px;
@@ -1579,9 +1586,21 @@ body {
         <button class="tab" type="button" role="tab" data-tab="sport" aria-selected="false">
           <span aria-hidden="true">🏃</span>动
         </button>
+        <button class="tab" type="button" role="tab" data-tab="note" aria-selected="false">
+          <span aria-hidden="true">📝</span>札
+        </button>
       </nav>
 
       <div id="pageFood">
+      <section id="festivalPanel" class="panel" hidden>
+        <header class="panel__head">
+          <h2 id="festivalTitle">节日限定</h2>
+          <span>只有今天能买</span>
+        </header>
+        <p class="hunger-hint" id="festivalActs"></p>
+        <div id="festivalGoods"></div>
+      </section>
+
       <section class="stats" aria-label="生活统计">
         <div class="stat stat--accent stat--coins">
           <strong id="statCoins">0</strong>
@@ -1815,6 +1834,47 @@ body {
             </div>
             <p class="hunger-hint" id="workoutHint">今天还没运动。</p>
             <p class="speed-note" id="workoutNow">现在没在运动。</p>
+            <p class="hunger-hint" id="doingNow" hidden></p>
+            <p class="speed-note">可以做的运动（30 种）：跑步 / 跳绳 / 游泳 / 羽毛球 / 骑车 / 跳舞 / 瑜伽 / 散步 / 健身操 / 平板支撑 / 篮球 / 乒乓球 / 排球 / 足球 / 网球 / 爬山 / 徒步 / 滑板 / 轮滑 / 踢毽子 / 呼啦圈 / 拉伸 / 俯卧撑 / 仰卧起坐 / 街舞 / 拉丁舞 / 普拉提 / 跆拳道 / 飞盘 / 爬楼梯</p>
+          </article>
+        </section>
+
+        <section class="panel">
+          <header class="panel__head">
+            <h2>今天运动</h2>
+            <span>运动完会记在这里</span>
+          </header>
+          <div id="workoutList" class="meal-list"></div>
+          <p id="workoutEmpty" class="empty-text" hidden>今天还没运动。</p>
+        </section>
+
+        <section class="panel">
+          <header class="panel__head">
+            <h2>最近体重</h2>
+            <span>运动后记一笔</span>
+          </header>
+          <div id="weightLogList" class="meal-list"></div>
+          <p id="weightEmpty" class="empty-text" hidden>还没有运动记录。</p>
+        </section>
+      </div>
+
+      <div id="pageNote" hidden>
+        <section class="grid">
+          <article class="panel">
+            <header class="panel__head">
+              <h2>日程</h2>
+              <span id="planHint">她自己排的</span>
+            </header>
+            <div id="planList" class="journal-list"></div>
+            <p id="planEmpty" class="empty-text" hidden>还没有安排。</p>
+          </article>
+          <article class="panel">
+            <header class="panel__head">
+              <h2>生活手札</h2>
+              <span id="journalHint">她自己写的</span>
+            </header>
+            <div id="journalList" class="journal-list"></div>
+            <p id="journalEmpty" class="empty-text" hidden>还没写手札。</p>
           </article>
         </section>
       </div>
@@ -2150,6 +2210,10 @@ const $ = (id) => document.getElementById(id);
 const els = {
   banner: $("banner"),
   festivalBar: $("festivalBar"),
+  festivalPanel: $("festivalPanel"),
+  festivalTitle: $("festivalTitle"),
+  festivalActs: $("festivalActs"),
+  festivalGoods: $("festivalGoods"),
   weatherBar: $("weatherBar"),
   pageFood: $("pageFood"),
   pagePlay: $("pagePlay"),
@@ -2191,13 +2255,24 @@ const els = {
   statOwner: $("statOwner"),
   statSatiety: $("statSatiety"),
   statOrders: $("statOrders"),
+  pageNote: $("pageNote"),
+  planList: $("planList"),
+  planEmpty: $("planEmpty"),
+  journalList: $("journalList"),
+  journalEmpty: $("journalEmpty"),
+  journalHint: $("journalHint"),
   pageSport: $("pageSport"),
   weightRing: $("weightRing"),
   weightNow: $("weightNow"),
   workoutCount: $("workoutCount"),
+  workoutList: $("workoutList"),
+  workoutEmpty: $("workoutEmpty"),
+  weightLogList: $("weightLogList"),
+  weightEmpty: $("weightEmpty"),
   todayWorkout: $("todayWorkout"),
   workoutHint: $("workoutHint"),
   workoutNow: $("workoutNow"),
+  doingNow: $("doingNow"),
   ownerCoins: $("ownerCoins"),
   fishCoins: $("fishCoins"),
   mood: $("mood"),
@@ -2637,6 +2712,7 @@ function render() {
 
   renderStats(d);
   renderWorkout(d);
+  renderNote(d);
   renderWallets(d);
   renderToday(d);
   renderTodayMeals(d);
@@ -2662,23 +2738,106 @@ function renderStats(d) {
   els.statCoins.textContent = money(d.coins);
   els.statOwner.textContent = money(d.owner_coins);
   els.statSatiety.textContent = `${d.satiety}`;
-  els.statOrders.textContent = String((d.orders || []).length);
+  els.statOrders.textContent = String((d.orders || []).filter((o) => !o.brought).length);
+}
+
+function renderNote(d) {
+  const pads = (n) => String(n).padStart(2, "0");
+  const fmt = (ts) => {
+    if (!ts) return "—";
+    const t = new Date(Number(ts) * 1000);
+    return `${t.getMonth() + 1}月${t.getDate()}日 ${pads(t.getHours())}:${pads(t.getMinutes())}`;
+  };
+  const al = d.auto_life || {};
+  if (els.journalHint) {
+    if (al.enabled) {
+      const n = Number(al.count_today || 0);
+      els.journalHint.textContent = `她自己的时间 · 今天 ${n} 次` +
+        (al.last_activity ? ` · 最近：${al.last_activity}` : "");
+    } else {
+      els.journalHint.textContent = "独处时间关着";
+    }
+  }
+  const todayDate = d.today?.date || "";
+  let plans = (d.plans || []).filter((x) => !todayDate || !x.date || x.date >= todayDate);
+  plans = plans.slice().sort((a, b) =>
+    String(a.date || "").localeCompare(String(b.date || "")) ||
+    String(a.start || "").localeCompare(String(b.start || "")) ||
+    Number(a.at || 0) - Number(b.at || 0)
+  );
+  els.planList.replaceChildren();
+  els.planEmpty.hidden = plans.length > 0;
+  for (const x of plans) {
+    const row = el("div", "journal-row" + (x.done ? " journal-row--done" : ""));
+    const when = x.start || x.end ? `${x.start || "?"}–${x.end || "?"} · ` : "";
+    row.append(el("div", "journal-row__meta", `${when}${x.date || ""} · ${x.done ? "做完了" : "还没做"}`));
+    row.append(el("div", "journal-row__text", x.text || ""));
+    els.planList.append(row);
+  }
+  const rows = (d.journal || []).slice().reverse();
+  els.journalList.replaceChildren();
+  els.journalEmpty.hidden = rows.length > 0;
+  for (const x of rows) {
+    const row = el("div", "journal-row");
+    row.append(el("div", "journal-row__meta",
+      fmt(x.at) +
+      (x.activity ? ` · ${x.activity}` : "") +
+      (x.mood ? ` · ${x.mood}` : "")));
+    row.append(el("div", "journal-row__text", x.text || ""));
+    els.journalList.append(row);
+  }
 }
 
 function renderWorkout(d) {
   const w = Number(d.weight || 0);
   els.weightNow.textContent = w.toFixed(1);
-  els.weightRing?.style.setProperty("--v", String(Math.max(0, Math.min(100, (w - 35) * 5))));
+  els.weightRing?.style.setProperty("--v", String(Math.max(0, Math.min(100, (w - 30) * 4))));
   const list = d.workouts_today || [];
   const mins = list.reduce((n, x) => n + Number(x.minutes || 0), 0);
   const burn = list.reduce((n, x) => n + Number(x.burn || 0), 0);
   els.todayWorkout.textContent = `${mins} 分钟` + (burn ? ` · ${burn} 千卡` : "");
   els.workoutCount.textContent = String(list.length);
   els.workoutHint.textContent = list.length ? `今天运动了 ${list.length} 次` : "今天还没运动。";
+  els.workoutList.replaceChildren();
+  els.workoutEmpty.hidden = list.length > 0;
+  for (const x of list.slice().reverse()) {
+    const row = el("div", "meal-row");
+    const dt = x.at ? new Date(Number(x.at) * 1000) : null;
+    const hh = dt ? String(dt.getHours()).padStart(2, "0") : "--";
+    const mm = dt ? String(dt.getMinutes()).padStart(2, "0") : "--";
+    row.append(el("span", "meal-row__time", `${hh}:${mm}`));
+    row.append(el("span", "meal-row__food", x.kind || "运动"));
+    row.append(el("span", "meal-row__who", `${x.minutes || 0} 分钟`));
+    row.append(el("span", "meal-row__price", `${x.burn || 0} 千卡`));
+    els.workoutList.append(row);
+  }
   if (d.workout) {
     els.workoutNow.textContent = `正在${d.workout.kind}，约还要 ${d.workout.left_min} 分钟（约 ${d.workout.burn} 千卡）`;
   } else {
     els.workoutNow.textContent = "现在没在运动。";
+  }
+  if (d.doing) {
+    els.doingNow.hidden = false;
+    els.doingNow.textContent = `现在在忙：${d.doing.what}（约还剩 ${d.doing.left_min} 分钟）`;
+  } else {
+    els.doingNow.hidden = true;
+    els.doingNow.textContent = "";
+  }
+
+  const wl = (d.weight_log || []).slice().reverse();
+  els.weightLogList.replaceChildren();
+  els.weightEmpty.hidden = wl.length > 0;
+  for (const x of wl.slice(0, 8)) {
+    const row = el("div", "meal-row");
+    const dt = x.at ? new Date(Number(x.at) * 1000) : null;
+    const day = dt ? `${dt.getMonth() + 1}月${dt.getDate()}日` : "--";
+    const hh = dt ? String(dt.getHours()).padStart(2, "0") : "--";
+    const mm = dt ? String(dt.getMinutes()).padStart(2, "0") : "--";
+    row.append(el("span", "meal-row__time", `${day} ${hh}:${mm}`));
+    row.append(el("span", "meal-row__food", "运动后"));
+    row.append(el("span", "meal-row__who", ""));
+    row.append(el("span", "meal-row__price", `${Number(x.weight || 0).toFixed(1)} kg`));
+    els.weightLogList.append(row);
   }
 }
 
@@ -2729,16 +2888,16 @@ function renderTodayMeals(d) {
     const row = el("div", "meal-row");
     row.append(el("span", "meal-row__time", o.status || "在路上"));
     row.append(el("span", "meal-row__food", o.food));
-    row.append(el("span", "meal-row__who", o.paid_by === "owner" ? "主人买的" : "她自己买的"));
-    row.append(el("span", "meal-row__price", `${money(o.price)} 币`));
+    row.append(el("span", "meal-row__who", o.brought ? "主人带的" : o.paid_by === "owner" ? "主人买的" : "她自己买的"));
+    row.append(el("span", "meal-row__price", o.brought ? "—" : `${money(o.price)} 币`));
     els.mealDialogList.append(row);
   }
   for (const m of rows) {
     const row = el("div", "meal-row");
     row.append(el("span", "meal-row__time", hhmm(m.at)));
     row.append(el("span", "meal-row__food", m.food));
-    row.append(el("span", "meal-row__who", m.paid_by === "owner" ? "主人请的" : "她自己买的"));
-    row.append(el("span", "meal-row__price", `${money(m.price)} 币`));
+    row.append(el("span", "meal-row__who", m.brought ? "主人带的" : m.paid_by === "owner" ? "主人请的" : "她自己买的"));
+    row.append(el("span", "meal-row__price", m.brought ? "—" : `${money(m.price)} 币`));
     els.mealDialogList.append(row);
   }
 }
@@ -2816,7 +2975,7 @@ function renderOrders(d) {
       el(
         "div",
         "order__meta",
-        `${money(o.price)} 币 · ${o.paid_by === "owner" ? "我请的" : "花她的钱"} · ${o.for_cat ? "给米的" : `补 ${o.gain} 饱腹`}`
+        `${o.brought ? "" : `${money(o.price)} 币 · `}${o.brought ? "主人带的" : o.paid_by === "owner" ? "我请的" : "花她的钱"} · ${o.for_cat ? "给米的" : `补 ${o.gain} 饱腹`}`
       )
     );
     if (o.paid_by !== "owner") {
@@ -2864,7 +3023,7 @@ function renderEating(d) {
       el(
         "div",
         "order__meta",
-        `${money(o.price)} 币 · ${o.paid_by === "owner" ? "我请的" : "花她的钱"} · ${o.for_cat ? "给米的" : `吃完补 ${o.gain} 饱腹`}`
+        `${o.brought ? "" : `${money(o.price)} 币 · `}${o.brought ? "主人带的" : o.paid_by === "owner" ? "我请的" : "花她的钱"} · ${o.for_cat ? "给米的" : `吃完补 ${o.gain} 饱腹`}`
       )
     );
     if (o.paid_by !== "owner") {
@@ -2974,7 +3133,7 @@ function renderOrderDetail() {
         : "马上到";
   els.detailBar.style.width = `${progress}%`;
   els.detailPrice.textContent = `${money(o.price)} 币`;
-  els.detailPayer.textContent = (o.paid_by === "owner" ? "我请的" : "花她的钱") +
+  els.detailPayer.textContent = (o.brought ? "主人带的" : o.paid_by === "owner" ? "我请的" : "花她的钱") +
     (o.raw ? (o.cooked ? " · 煮好了" : o.cooking ? " · 正在煮" : " · 生的要自己煮") : "");
   els.detailGain.textContent = `+${o.gain}`;
   const sat = Number(state.data.satiety || 0);
@@ -3016,7 +3175,7 @@ function updateOrderProgress() {
 
 function renderMenu(d) {
   const q = state.menuQuery.trim().toLowerCase();
-  const items = (d.menu || []).filter((x) => !q || x.name.toLowerCase().includes(q));
+  const items = (d.menu || []).filter((x) => !x.festival).filter((x) => !q || x.name.toLowerCase().includes(q));
   const shown = items.slice(0, state.menuLimit);
   els.menuList.replaceChildren();
 
@@ -3097,7 +3256,7 @@ function renderToyBox(d) {
 }
 
 function renderToyShop(d) {
-  const items = d.toy_menu || [];
+  const items = (d.toy_menu || []).filter((x) => !x.festival);
   els.toyShopList.replaceChildren();
   for (const item of items) {
     const card = el("div", "food");
@@ -3306,7 +3465,7 @@ function renderHome(d) {
   }
 
   // 分类切换（家具店）
-  const shopCats = ROOM_ORDER.map((r) => [r, all.filter((f) => f.room === r && Number(f.count || 0) === 0).length])
+  const shopCats = ROOM_ORDER.map((r) => [r, all.filter((f) => f.room === r && Number(f.count || 0) === 0 && !f.festival).length])
     .filter(([, n]) => n > 0);
   if (shopCats.length && !shopCats.some(([r]) => r === state.furnitureCat)) {
     state.furnitureCat = shopCats[0][0];
@@ -3317,7 +3476,7 @@ function renderHome(d) {
   });
 
   els.furnitureList.replaceChildren();
-  const shopItems = all.filter((f) => f.room === state.furnitureCat && Number(f.count || 0) === 0);
+  const shopItems = all.filter((f) => f.room === state.furnitureCat && Number(f.count || 0) === 0 && !f.festival);
   for (const item of shopItems) {
     const card = el("div", "food");
     card.append(el("div", "food__name", item.name));
@@ -3416,15 +3575,71 @@ function renderWeather(d) {
   els.weatherBar.textContent = "";
   els.weatherBar.append(el("span", "", w.icon || "🌤️"));
   els.weatherBar.append(el("strong", "", `${w.month}月${w.day}日 · ${w.season}天`));
-  els.weatherBar.append(el("span", "", `· ${w.kind} ${w.now}℃（${w.low}～${w.high}℃）`));
+  const liveTag = w.source === "live" ? ` · 实时${w.place ? `（${w.place}）` : ""}` : "";
+  els.weatherBar.append(el("span", "", `· ${w.kind} ${w.now}℃（${w.low}～${w.high}℃）${liveTag}`));
 }
 
 function renderFestival(d) {
   const f = d.festival;
   els.festivalBar.hidden = !f;
-  if (!f) return;
+  if (!f) {
+    els.festivalPanel.hidden = true;
+    els.festivalGoods.replaceChildren();
+    return;
+  }
   const acts = (f.acts || []).join("、");
   els.festivalBar.textContent = `今天是${f.name}：${acts}`;
+  els.festivalPanel.hidden = false;
+  els.festivalTitle.textContent = `${f.name} · 节日限定`;
+  els.festivalActs.textContent = acts ? `今天该做的：${acts}` : "";
+  els.festivalGoods.replaceChildren();
+
+  const addGroup = (title, items) => {
+    if (!items || !items.length) return;
+    const wrap = el("div", "festival-group");
+    wrap.append(el("p", "hunger-hint", title));
+    const grid = el("div", "menu__grid");
+    for (const item of items) {
+      const card = el("div", "food");
+      card.append(el("div", "food__name", item.name));
+      const meta = el("div", "food__meta");
+      meta.append(el("span", "food__price", `${money(item.price)} 币`));
+      card.append(meta);
+      let btn;
+      if (title === "能吃") {
+        meta.append(el("span", "food__gain", `${item.gain} 饱 · 吃约 ${item.eat_min} 分`));
+        btn = el("button", "food__btn", state.payer === "owner" ? "我请" : "她买");
+        const wallet = state.payer === "owner" ? Number(d.owner_coins || 0) : Number(d.coins || 0);
+        btn.disabled = Number(item.price) > wallet;
+        btn.title = btn.disabled ? "钱不够" : "下单";
+        btn.addEventListener("click", () => orderFood(item, btn));
+      } else if (title === "能摆") {
+        meta.append(el("span", "food__gain", `+${item.comfort} 舒服`));
+        btn = el("button", "food__btn", "买");
+        btn.disabled = Number(item.price) > Number(d.coins || 0);
+        btn.title = btn.disabled ? "她的钱包不够" : "用她的币买";
+        btn.addEventListener("click", () => buyFurniture(item, btn));
+      } else {
+        meta.append(el("span", "food__gain", `+${item.joy} 开心 · ${Number(item.owned || 0) > 0 ? `还剩 ${item.owned} 次` : `能玩 ${item.uses} 次`}`));
+        btn = el("button", "food__btn", state.payer === "owner" ? "我买" : "她买");
+        const wallet = state.payer === "owner" ? Number(d.owner_coins || 0) : Number(d.coins || 0);
+        btn.disabled = Number(item.price) > wallet;
+        btn.title = btn.disabled ? "钱不够" : "买";
+        btn.addEventListener("click", () => buyToy(item, btn));
+      }
+      btn.type = "button";
+      card.append(btn);
+      grid.append(card);
+    }
+    wrap.append(grid);
+    els.festivalGoods.append(wrap);
+  };
+  addGroup("能吃", f.foods || []);
+  addGroup("能摆", f.furniture || []);
+  addGroup("能玩", f.toys || []);
+  if (!(f.foods || []).length && !(f.furniture || []).length && !(f.toys || []).length) {
+    els.festivalGoods.append(el("p", "empty-text", "这个节日没有限定商品，照着上面的事做就行。"));
+  }
 }
 
 function renderBanner(d) {
@@ -3521,12 +3736,13 @@ function setPayer(payer) {
 }
 
 function setTab(tab) {
-  state.tab = ["food", "play", "flower", "home", "sport"].includes(tab) ? tab : "food";
+  state.tab = ["food", "play", "flower", "home", "sport", "note"].includes(tab) ? tab : "food";
   els.pageFood.hidden = state.tab !== "food";
   els.pagePlay.hidden = state.tab !== "play";
   els.pageFlower.hidden = state.tab !== "flower";
   els.pageHome.hidden = state.tab !== "home";
   els.pageSport.hidden = state.tab !== "sport";
+  els.pageNote.hidden = state.tab !== "note";
   els.tabButtons.forEach((btn) => {
     const on = btn.dataset.tab === state.tab;
     btn.classList.toggle("is-active", on);
