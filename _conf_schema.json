@@ -5,6 +5,18 @@
     "hint": "多个用逗号隔开，比如 123456789,987654321。留空就没人能给钱。",
     "default": ""
   },
+  "owner_title": {
+    "type": "string",
+    "description": "她怎么称呼你（主人/爸爸/哥哥…）",
+    "hint": "默认「主人」。填什么她就怎么叫你，聊天和独处提示词都会用；提示词里写「主人」的地方也按这个称呼理解。",
+    "default": "主人"
+  },
+  "other_identities": {
+    "type": "string",
+    "description": "其他身份/关系（每行一个）",
+    "hint": "例如：妈妈=爸爸的妻子；米=家里的猫；你是女儿。会放进她的提示词，写法自由。",
+    "default": ""
+  },
   "owner_coins": {
     "type": "int",
     "description": "我的钱包初始金额（页面里可随时改）",
@@ -22,6 +34,18 @@
     "description": "初始体重（公斤）",
     "hint": "默认 45。还没运动过时，改这里体重会跟着变；运动过后按消耗慢慢变，不再回到初始值。范围 30–120。",
     "default": 45.0
+  },
+  "journal_max": {
+    "type": "int",
+    "description": "手札最多保留多少条",
+    "hint": "默认 2000；填 0 表示不限制（存档会一直变大）。",
+    "default": 2000
+  },
+  "journal_dir": {
+    "type": "string",
+    "description": "手札文件夹（按日期存 .md）",
+    "hint": "留空= /sdcard/Download/DSH-Go/小鱼的手札日记；写不了会自动改用插件数据目录里的同名文件夹。",
+    "default": ""
   },
   "live_weather_enabled": {
     "type": "bool",
@@ -50,8 +74,8 @@
   "weather_timeout": {
     "type": "int",
     "description": "实时天气请求超时（秒）",
-    "hint": "默认 5。",
-    "default": 5
+    "hint": "默认 8；实时天气请求最多等这么久。",
+    "default": 8
   },
   "auto_life_enabled": {
     "type": "bool",
