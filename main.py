@@ -101,8 +101,13 @@ QUIZ_DAILY_MAX = 10       # 一天最多算几道，防止刷币
 STATE_DIR = os.path.join("data", "plugin_data", "astrbot_plugin_fishlife")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 JOURNAL_DIR_NAME = "小鱼的手札日记"
-DEFAULT_JOURNAL_DIR = os.path.join("/sdcard/Download", JOURNAL_DIR_NAME)
-LEGACY_DEFAULT_JOURNAL_DIR = os.path.join("/sdcard/Download/DSH-Go", JOURNAL_DIR_NAME)
+# 默认放在插件持久化数据目录里；只有用户在配置里显式填了 journal_dir 才写到外部目录。
+DEFAULT_JOURNAL_DIR = os.path.join(STATE_DIR, JOURNAL_DIR_NAME)
+# 旧版本默认写过这两个外部位置，升级时只把已有文件复制进新目录，不再往外写。
+LEGACY_JOURNAL_DIRS = (
+    os.path.join("/sdcard/Download/DSH-Go", JOURNAL_DIR_NAME),
+    os.path.join("/sdcard/Download", JOURNAL_DIR_NAME),
+)
 # 1.4.49 及以前把存档放在 data/astrbot_plugin_fishlife/，这里只用于一次性搬家。
 LEGACY_STATE_FILE = os.path.join("data", "astrbot_plugin_fishlife", "state.json")
 
@@ -2145,8 +2150,9 @@ class FishLife(Star):
 
     def _journal_dir_candidates(self):
         raw = str(self._conf("journal_dir", "") or "").strip()
-        first = os.path.expanduser(raw) if raw else DEFAULT_JOURNAL_DIR
-        rows = [first, os.path.join(STATE_DIR, JOURNAL_DIR_NAME)]
+        if not raw:
+            return [DEFAULT_JOURNAL_DIR]
+        rows = [os.path.expanduser(raw), DEFAULT_JOURNAL_DIR]
         out = []
         for d in rows:
             if d and d not in out:
@@ -2154,24 +2160,33 @@ class FishLife(Star):
         return out
 
     def _migrate_old_journal_files(self, s):
-        """老默认位置在 DSH-Go 子文件夹，升级后把日记文件复制到 Download 顶层更好找的位置。"""
+        """老版本默认把日记写到 /sdcard 下；现在收进插件数据目录。
+
+        只在用户没有显式配置 journal_dir 时，把旧外部位置已有的 .md 复制过来；
+        迁移只读取旧目录，不往外部写。
+        """
         if str(self._conf("journal_dir", "") or "").strip():
             return True
-        old, new = LEGACY_DEFAULT_JOURNAL_DIR, DEFAULT_JOURNAL_DIR
-        if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
-            return True
-        try:
-            os.makedirs(new, exist_ok=True)
-            for name in os.listdir(old):
-                src = os.path.join(old, name)
-                dst = os.path.join(new, name)
-                if os.path.isfile(src) and not os.path.exists(dst):
-                    shutil.copy2(src, dst)
+        new = DEFAULT_JOURNAL_DIR
+        moved = False
+        ok = True
+        for old in LEGACY_JOURNAL_DIRS:
+            if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
+                continue
+            try:
+                os.makedirs(new, exist_ok=True)
+                for name in os.listdir(old):
+                    src = os.path.join(old, name)
+                    dst = os.path.join(new, name)
+                    if os.path.isfile(src) and not os.path.exists(dst):
+                        shutil.copy2(src, dst)
+                moved = True
+            except Exception as exc:
+                ok = False
+                logger.warning(f"[fishlife] 迁移手札文件夹失败: {exc!r}")
+        if moved:
             s["journal_files_dir"] = new
-            return True
-        except Exception as exc:
-            logger.warning(f"[fishlife] 迁移手札文件夹失败: {exc!r}")
-            return False
+        return ok
 
     def _render_journal_day(self, day, rows):
         lines = [f"# 小鱼的手札 · {day}", ""]

@@ -50,7 +50,7 @@
   "journal_dir": {
     "type": "string",
     "description": "手札文件夹（按日期存 .md）",
-    "hint": "留空= /sdcard/Download/DSH-Go/小鱼的手札日记；写不了会自动改用插件数据目录里的同名文件夹。",
+    "hint": "留空=插件数据目录 data/plugin_data/astrbot_plugin_fishlife/小鱼的手札日记；只有填了路径才写到外部目录，写不了会自动改用插件数据目录。",
     "default": ""
   },
   "live_weather_enabled": {
