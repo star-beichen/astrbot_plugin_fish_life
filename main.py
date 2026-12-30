@@ -1810,7 +1810,7 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.9.44")
+@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.9.45")
 class FishLife(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -7310,7 +7310,7 @@ class FishLife(Star):
             return default
 
     def _ensure_auto_life_task(self):
-        if not self._auto_life_enabled():
+        if not self._auto_life_enabled() and not self._auto_order_enabled():
             return
         task = getattr(self, "_auto_life_task", None)
         if task is not None and not task.done():
@@ -7566,6 +7566,146 @@ class FishLife(Star):
             return True
         return False
 
+    def _auto_order_enabled(self):
+        v = self._conf("auto_order_enabled", True)
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "no", "off", "关", "停")
+        return bool(v)
+
+    def _auto_order_below(self):
+        try:
+            return max(5, min(70, int(float(self._conf("auto_order_below", 30)))))
+        except (TypeError, ValueError):
+            return 30
+
+    def _auto_order_daily_max(self):
+        try:
+            return max(0, min(8, int(float(self._conf("auto_order_daily_max", 2)))))
+        except (TypeError, ValueError):
+            return 2
+
+    def _auto_order_menu(self, s):
+        """当前买得起、不是猫粮的普通菜单。"""
+        coins = int(s.get("coins", 0) or 0)
+        out = []
+        for item in ITEMS:
+            name = str(item[0] or "").strip()
+            if not name or is_cat_food(name):
+                continue
+            price = int(item[2] or 0)
+            gain = int(item[3] or 0)
+            if 0 < price <= coins:
+                out.append({"name": name, "price": price, "gain": gain})
+        return out
+
+    def _auto_order_busy(self, s, now=None):
+        """有她自己的订单在路上/在吃，或者刚点过/今天到上限，就别再点。"""
+        now = time.time() if now is None else float(now)
+        for o in s.get("orders") or []:
+            if not isinstance(o, dict) or o.get("done") or o.get("for_cat"):
+                continue
+            if o.get("eating") or o.get("picked") or o.get("arrived") or not o.get("done"):
+                return True
+        doing = s.get("doing")
+        if isinstance(doing, dict) and any(
+            w in str(doing.get("what") or "") for w in ("睡", "午睡", "补觉", "休息")
+        ):
+            return True
+        am = s.get("auto_order") if isinstance(s.get("auto_order"), dict) else {}
+        if str(am.get("day") or "") != _today():
+            return False
+        if int(am.get("count", 0) or 0) >= self._auto_order_daily_max():
+            return True
+        if now - float(am.get("last_at", 0.0) or 0.0) < 30 * 60.0:
+            return True
+        return False
+
+    def _place_auto_order(self, s, name):
+        price, gain = lookup(name)
+        if price <= 0 or int(s.get("coins", 0) or 0) < price:
+            return None
+        _paid, spent = self._spend_fish(s, price, name)
+        order = {
+            "id": f"o{time.time_ns()}",
+            "food": name, "price": int(price), "gain": int(gain),
+            "at": time.time(),
+            "eta": time.time() + DELIVERY_MINUTES * 60, "done": False,
+            "paid_by": "fish", "spent": spent,
+            "for_cat": False, "ingredients": [], "custom_base": "",
+            "raw": False, "ordered_after": "", "auto_ordered": True,
+        }
+        s.setdefault("orders", []).append(order)
+        self._schedule_delivery(order)
+        return order
+
+    async def _maybe_auto_order(self, s, now=None):
+        """她饿了会自己用零花钱点一份外卖，不用主人提醒。"""
+        if not self._auto_order_enabled():
+            return False
+        now = time.time() if now is None else float(now)
+        if self._satiety_now(s) > self._auto_order_below():
+            return False
+        if self._auto_order_busy(s, now):
+            return False
+        menu = self._auto_order_menu(s)
+        if not menu:
+            return False
+        day = _today()
+        am = s.get("auto_order") if isinstance(s.get("auto_order"), dict) else {}
+        if str(am.get("day") or "") != day:
+            am = {"day": day, "count": 0, "last_at": 0.0}
+        umo = self._owner_umo_guess()
+        try:
+            sys_prompt = await self._auto_life_persona(umo)
+        except Exception:
+            sys_prompt = ""
+        # 只给模型看一部分买得起的，避免菜单太长；她自己按饿的程度和口味挑。
+        sample = list(menu)
+        if len(sample) > 18:
+            sample = random.sample(sample, 18)
+        menu_txt = "、".join(
+            f"{x['name']}（{x['price']}币，抵饱{x['gain']}）" for x in sample
+        )
+        prompt = (
+            f"现在{self._clock_text()}。你有点饿了（饱腹大约 {self._satiety_now(s)}/100）；"
+            "主人没在指挥你，这是你自己的事。用你自己的零花钱点一份想吃的外卖，"
+            "不用等主人说；订单送到后你自己会拿、自己会吃。\n"
+            f"你手头有 {int(s.get('coins', 0) or 0)} 币，能点的有：{menu_txt}。\n"
+            "只回一个 JSON，不要解释：\n"
+            '{"food":"想吃的菜名","reason":"一句为什么想吃这个"}'
+        )
+        raw = ""
+        try:
+            raw = await self._auto_life_call_llm(prompt, sys_prompt, umo)
+        except Exception as exc:
+            logger.info(f"[fishlife] 自动点外卖模型调用失败，自己挑一份: {exc!r}")
+        picked = ""
+        if raw:
+            obj = _extract_json_dict(raw)
+            if isinstance(obj, dict):
+                picked = str(obj.get("food") or "").strip()
+        chosen = None
+        if picked:
+            for x in menu:
+                if picked == x["name"] or picked in x["name"] or x["name"] in picked:
+                    chosen = x
+                    break
+        if chosen is None:
+            # 模型没给/给的不在买得起的菜单里：按当前饿的程度自己挑一份能买的，
+            # 不卡饭点，也不让“没有模型”把她饿着。
+            chosen = random.choice(menu)
+        order = self._place_auto_order(s, chosen["name"])
+        if order is None:
+            return False
+        am["count"] = int(am.get("count", 0) or 0) + 1
+        am["last_at"] = time.time()
+        am["last_food"] = order.get("food", "")
+        s["auto_order"] = am
+        self._persist_state()
+        logger.info("[fishlife] 饿了自己点外卖：%s（%s 币，自己付）",
+                    order.get("food"), order.get("price"))
+        return True
+
     async def _auto_life_once(self):
         """她自己决定做一件事，写进手札，并开始「正在做」；不向主人发消息。"""
         s = self.state
@@ -7789,12 +7929,13 @@ class FishLife(Star):
         await asyncio.sleep(20)
         while True:
             try:
-                if not self._auto_life_enabled():
-                    await asyncio.sleep(300)
-                    continue
                 s = self.state
                 self._tick(s)
                 now = time.time()
+                await self._maybe_auto_order(s, now)
+                if not self._auto_life_enabled():
+                    await asyncio.sleep(60)
+                    continue
                 day = _today()
                 al = s.get("auto_life") if isinstance(s.get("auto_life"), dict) else {}
                 if not al.get("last_at"):

@@ -118,5 +118,23 @@
     "description": "自己记今天想做的事",
     "hint": "默认开。每天第一次自己的时间，她会记下今天想做的 1～4 件事（不写具体几点，什么时候做由她自己定）；如果你已经手动给她排了今天的事，就不覆盖。",
     "default": true
+  },
+  "auto_order_enabled": {
+    "type": "bool",
+    "description": "饿了会自己点外卖",
+    "hint": "默认开。她自己饿了会用自己的钱点一份外卖，不用你提醒；订单在路上或正在吃时不会重复点。关掉后只有你让她点才点。",
+    "default": true
+  },
+  "auto_order_below": {
+    "type": "int",
+    "description": "饱腹低于多少会自己点东西",
+    "hint": "默认 30。饱腹掉到 30 以下才会自己点；已经有她的订单在路上或在吃时不会重复点。",
+    "default": 30
+  },
+  "auto_order_daily_max": {
+    "type": "int",
+    "description": "每天自己最多点几次",
+    "hint": "默认 2。自己点外卖每天最多 2 次，避免饿了就疯狂下单。",
+    "default": 2
   }
 }
