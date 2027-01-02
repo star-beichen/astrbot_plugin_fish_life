@@ -29,6 +29,24 @@
     "hint": "默认 20。不想让她每天自动拿钱就填 0；只有你说「给你 X 币」时才给钱。",
     "default": 20
   },
+  "owner_auto_income_enabled": {
+    "type": "bool",
+    "description": "我的钱包自动增加（默认关）",
+    "hint": "默认关。打开后按下面的金额和周期自动增加「我的钱包」；给小鱼转钱、请她吃东西都从我的钱包扣。",
+    "default": false
+  },
+  "owner_auto_income_amount": {
+    "type": "int",
+    "description": "我的钱包每次自动增加多少币",
+    "hint": "默认 100。只在开启「我的钱包自动增加」时生效；填 0 不增加。",
+    "default": 100
+  },
+  "owner_auto_income_period": {
+    "type": "string",
+    "description": "我的钱包自动增加周期",
+    "hint": "填 day 或 week：day=每天一次，week=每星期一次（按自然周）。默认 day。",
+    "default": "day"
+  },
   "initial_weight": {
     "type": "float",
     "description": "初始体重（公斤）",
@@ -50,7 +68,7 @@
   "journal_dir": {
     "type": "string",
     "description": "手札文件夹（按日期存 .md）",
-    "hint": "留空=插件数据目录 data/plugin_data/astrbot_plugin_fishlife/小鱼的手札日记；只有填了路径才写到外部目录，写不了会自动改用插件数据目录。",
+    "hint": "留空= /sdcard/Download/DSH-Go/小鱼的手札日记；写不了会自动改用插件数据目录里的同名文件夹。",
     "default": ""
   },
   "live_weather_enabled": {
@@ -98,7 +116,7 @@
   "auto_life_max_per_day": {
     "type": "int",
     "description": "每天最多自己过几次",
-    "hint": "默认 6（范围 1–24）。",
+    "hint": "默认 12（范围 1–24）。",
     "default": 12
   },
   "auto_life_hours": {

@@ -16,6 +16,16 @@ from astrbot.api import logger
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 
+if __package__:
+    from .hourly_work import HourlyWork, active_job, is_work_text, job_key
+else:  # 按文件路径加载时，仍使用插件自己目录内的模块，不依赖工作目录。
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location('fishlife_hourly_work', os.path.join(os.path.dirname(__file__), 'hourly_work.py'))
+    _work = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_work)
+    HourlyWork, active_job = _work.HourlyWork, _work.active_job
+    is_work_text, job_key = _work.is_work_text, _work.job_key
+
 try:  # AstrBot 4.30+ 的插件页面 Web API
     from astrbot.api.web import error_response, json_response, request
 except Exception:  # pragma: no cover - 老版本没有页面 API
@@ -101,13 +111,8 @@ QUIZ_DAILY_MAX = 10       # 一天最多算几道，防止刷币
 STATE_DIR = os.path.join("data", "plugin_data", "astrbot_plugin_fishlife")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 JOURNAL_DIR_NAME = "小鱼的手札日记"
-# 默认放在插件持久化数据目录里；只有用户在配置里显式填了 journal_dir 才写到外部目录。
-DEFAULT_JOURNAL_DIR = os.path.join(STATE_DIR, JOURNAL_DIR_NAME)
-# 旧版本默认写过这两个外部位置，升级时只把已有文件复制进新目录，不再往外写。
-LEGACY_JOURNAL_DIRS = (
-    os.path.join("/sdcard/Download/DSH-Go", JOURNAL_DIR_NAME),
-    os.path.join("/sdcard/Download", JOURNAL_DIR_NAME),
-)
+DEFAULT_JOURNAL_DIR = os.path.join("/sdcard/Download", JOURNAL_DIR_NAME)
+LEGACY_DEFAULT_JOURNAL_DIR = os.path.join("/sdcard/Download/DSH-Go", JOURNAL_DIR_NAME)
 # 1.4.49 及以前把存档放在 data/astrbot_plugin_fishlife/，这里只用于一次性搬家。
 LEGACY_STATE_FILE = os.path.join("data", "astrbot_plugin_fishlife", "state.json")
 
@@ -358,6 +363,7 @@ EAT_RULES = [
 # ── 玩具：她自己玩的 ──
 # 价格、开心加多少、玩几分钟、能玩几次；用光次数要再买。
 # 偏女孩子喜欢的手工、玩偶、桌游和一点运动的。
+PLUGIN_VERSION = "1.9.51"
 JOY_PER_HOUR = 6        # 每小时掉多少开心
 INITIAL_JOY = 55        # 初始开心值
 TOY_ITEMS = [
@@ -1166,7 +1172,18 @@ def _value(s: str):
 
 
 def _judge(question: str, answer: str, expected: str = ""):
-    """返回 (对不对, 标准答案)。判不了时对不对是 None。"""
+    """返回 (对不对, 标准答案)。判不了时对不对是 None。
+
+    算式题优先按题目自己算，不信任调用方上传的 expected（防止模型自己
+    编个标准答案来领币）；非算式题才用主人给的标准答案。
+    """
+    v = _calc(question)
+    if v is not None:
+        g = _value(answer)
+        if g is None:
+            return False, v
+        return abs(g - v) <= _tol(v), v
+
     exp = (expected or "").strip()
     if exp:
         e, a = _norm_q(exp), _norm_q(answer)
@@ -1180,13 +1197,7 @@ def _judge(question: str, answer: str, expected: str = ""):
             return True, exp
         return False, exp
 
-    v = _calc(question)
-    if v is None:
-        return None, None
-    g = _value(answer)
-    if g is None:
-        return False, v
-    return abs(g - v) <= _tol(v), v
+    return None, None
 
 
 # 连接词、量词、语气词：不参与计价
@@ -1356,6 +1367,8 @@ def _owner_gift_food_from_text(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
         return ""
+    if re.search(r"(?:给|帮|替)(?:你|她|小鱼)点|我请你|我给你叫", raw):
+        return ""  # 说要点单不是已经当面递给她。
     if re.search(r"(?:想|打算|准备|要不要|下次|改天|明天|后天|以后|回头|等会|等会儿|一会儿|如果|要是)[^，。！？]{0,8}(?:奖励|给|请|赏)", raw):
         return ""
     if re.search(r"(?:没|不|别)[^，。！？]{0,6}(?:奖励|给|请|赏)", raw):
@@ -1481,15 +1494,18 @@ def _message_text(event) -> str:
 
 def _gift_amount(text: str):
     """从主人的话里抠出金额；没写金额就返回 None。"""
-    for rx in (_GIFT_VERB_AMOUNT, _GIFT_UNIT_AMOUNT, _GIFT_TAIL_AMOUNT):
+    explicit = re.compile(r"(?:红包|打赏|零花钱|压岁钱)[:：]?\s*(\d+|[" + _GIFT_CN_NUM + r"]+)")
+    for rx in (explicit, _GIFT_UNIT_AMOUNT, _GIFT_VERB_AMOUNT, _GIFT_TAIL_AMOUNT):
         m = rx.search(text)
         if not m:
+            continue
+        if re.match(r"\s*(?:个|份|杯|碗|斤|包|瓶|件|张|顿|盒|串|颗|根|把|袋|块(?!钱)[\u4e00-\u9fff])", text[m.end(1):]):
             continue
         raw = m.group(1)
         if re.fullmatch(r"\d+(?:\.\d+)?", raw):
             try:
                 v = int(float(raw))
-            except ValueError:
+            except (ValueError, OverflowError):
                 v = 0
         else:
             v = _cn_int(raw)
@@ -1517,6 +1533,9 @@ def _explicit_gift(text: str):
         return False, None
     if any(w in t for w in _GIFT_BUY_PATTERNS):
         return False, None
+    if re.search(r'打工|兼职|时薪|上班|下班|工时|每小时|工资|工钱|赚(?:钱|币)', t) and not re.search(
+            r'红包|转(?:给)?(?:你|她|小鱼)|给(?:你|她|小鱼)(?:发|转|塞)', t):
+        return False, None
 
     give = any(w in t for w in ("给", "转", "打赏", "赏", "塞", "红包"))
     money = any(w in t for w in _GIFT_MONEY_WORDS)
@@ -1524,7 +1543,7 @@ def _explicit_gift(text: str):
     if not give:
         return False, None
     if money:
-        return True, amount
+        return amount is not None, amount
     if amount is not None:
         if _AMOUNT_COUNTERS.search(t) and not any(u in t for u in ("块钱", "元", "币")):
             return False, None
@@ -1756,6 +1775,24 @@ _EATING_ACTIVITY_RE = re.compile(
     r"(?:吃(?!惊|醋|瓜|瘪|亏|力|透|香|不开|鸡)|喝(?!彩)|饮|用餐|干饭|进食)"
 )
 
+# 她自称“已经点了/下单了/买好了/外卖到了”时用来核对真实订单，防止下单幻觉。
+_ORDER_CLAIM_RE = re.compile(
+    r"(?:我|俺|已经|刚刚|刚才|刚|先|才|都|又|也|自己|给你|替你){0,4}"
+    r"[^，。！？!?\n]{0,8}?"
+    r"(?:点了|下单了|点好了|叫了|请了)"
+    r"(?P<rest>[^，。！？!?\n]{0,18})"
+)
+_ORDER_FOOD_WORDS = (
+    "外卖", "饭", "面", "粥", "汤", "粉", "奶茶", "咖啡", "饮料", "水", "零食",
+    "水果", "餐", "菜", "包子", "馒头", "饺子", "炸鸡", "火锅", "烧烤", "甜点",
+    "蛋糕", "面包", "牛奶", "吃", "喝", "下单",
+)
+_ORDER_ARRIVE_RE = re.compile(
+    r"(?:(?:我的|我点的|我买的|外卖)|(?:饭|东西|奶茶|咖啡|零食|水果|餐|菜|面|粥|汤|粉))"
+    r"[^，。！？!?\n]{0,5}?(?:到了|送到了|送来了|已到)"
+    r"|(?:我|俺)[^，。！？!?\n]{0,5}?(?:拿到(?:了)?|取到(?:了)?|拿回来了|取了外卖)"
+)
+
 
 def _joy_feel(v):
     v = int(v or 0)
@@ -1810,8 +1847,10 @@ def _safe_color(value, fallback):
     return m.group(0).lower() if m else fallback
 
 
-@register("fishlife", "star-beichen", "小鱼生活：币、饥饿、点外卖", "1.9.45")
-class FishLife(Star):
+@register("fishlife", "star-beichen", "小鱼生活：钱包、吃饭、出行与计时打工", PLUGIN_VERSION)
+class FishLife(Star, HourlyWork):
+    PLUGIN_VERSION = PLUGIN_VERSION
+
     def __init__(self, context: Context, config=None):
         super().__init__(context)
         self.config = config or {}
@@ -1833,10 +1872,14 @@ class FishLife(Star):
         s.setdefault("meals", [])
         s.setdefault("cat_meals", [])
         s.setdefault("earn", [])
+        s.setdefault("work_enabled", True)
+        s.setdefault("work_auto", True)
+        s.setdefault("work_history", [])
         s.setdefault("quiz", [])
         s.setdefault("toys", {})
         s.setdefault("owner_coins", int(self._conf("owner_coins", 1000) or 0))
         s.setdefault("ui_palette", "teal")
+        s.setdefault("world_ad", {})
         s.setdefault("ui_background", "")
         s.setdefault("ui_bg_x", 50)
         s.setdefault("ui_bg_y", 50)
@@ -1860,6 +1903,13 @@ class FishLife(Star):
                 self._schedule_delivery(_o)
         self._register_web_apis()
         self._ensure_auto_life_task()
+        self._schedule_work_boundary()
+
+    async def initialize(self):
+        # 部分 AstrBot 版本在事件循环启动前构造实例，重载时也要恢复班次。
+        self._ensure_auto_life_task()
+        self.work_pulse()
+        self._schedule_work_boundary()
 
     def _conf(self, key, default=None):
         try:
@@ -1907,6 +1957,59 @@ class FishLife(Star):
         if active:
             parts.append("正在/还没吃的：" + "、".join(active[-4:]))
         return "；".join(parts) + "。"
+
+    def _detect_order_hallucination(self, s, text):
+        """检测“我已经点了/外卖到了/拿到了”这类话有没有真实订单支撑。
+
+        只记录核对提醒供下一轮提示，不强行改她的回话；没有订单就别说已经点了。
+        """
+        body = str(text or "").strip()
+        if not body:
+            return False
+        now = time.time()
+        active = [
+            o for o in (s.get("orders") or [])
+            if isinstance(o, dict) and not o.get("done") and not o.get("for_cat")
+        ]
+        arrived = [
+            o for o in active
+            if o.get("arrived") or o.get("picked") or o.get("eating")
+        ]
+        recent_meals = [
+            m for m in (s.get("meals") or [])
+            if isinstance(m, dict) and 0 <= now - float(m.get("at", 0) or 0) <= 7200
+        ]
+        claim = _ORDER_CLAIM_RE.search(body)
+        if claim:
+            span = claim.group(0)
+            rest = claim.group("rest") or ""
+            foodish = any(w in span or w in rest for w in _ORDER_FOOD_WORDS)
+            if foodish and not active and not recent_meals:
+                s["order_claim_warn"] = {
+                    "at": now, "why": "claimed_order_without_record",
+                    "text": body[:100],
+                }
+                logger.warning("[fishlife] 下单幻觉检测：她说点了/买了，但记录里没有订单：%s", body[:80])
+                return True
+        if _ORDER_ARRIVE_RE.search(body):
+            # “你点的外卖到了吗”是在问他，不是自称；问句也不当到货声明。
+            if (
+                "你点的" not in body
+                and "你买的" not in body
+                and "你的外卖" not in body
+                and not body.rstrip().endswith(("吗", "?", "？"))
+                and (not body.strip().startswith(("我", "俺")) or any(
+                    w in body for w in _ORDER_FOOD_WORDS
+                ))
+                and not arrived and not recent_meals
+            ):
+                s["order_claim_warn"] = {
+                    "at": now, "why": "claimed_arrival_without_record",
+                    "text": body[:100],
+                }
+                logger.warning("[fishlife] 下单幻觉检测：她说外卖到了/拿到了，但记录里没有：%s", body[:80])
+                return True
+        return False
 
     @staticmethod
     def _looks_like_eating_activity(what):
@@ -2121,6 +2224,9 @@ class FishLife(Star):
     def _home_scene(self):
         title = self._owner_title()
         other = self._other_identities()
+        if self._work_busy(self.state):
+            return (f'【场景】你和{title}正在聊天，不代表你们在同一地点。以当前通勤或班次记录为准。'
+                    + (f'【其他身份】{other}' if other else ''))
         text = (
             f"【场景】你住在家里，是和{title}一起生活的真人；"
             f"你和{title}说话是家里的对话，不是在群里。"
@@ -2150,9 +2256,8 @@ class FishLife(Star):
 
     def _journal_dir_candidates(self):
         raw = str(self._conf("journal_dir", "") or "").strip()
-        if not raw:
-            return [DEFAULT_JOURNAL_DIR]
-        rows = [os.path.expanduser(raw), DEFAULT_JOURNAL_DIR]
+        first = os.path.expanduser(raw) if raw else DEFAULT_JOURNAL_DIR
+        rows = [first, os.path.join(STATE_DIR, JOURNAL_DIR_NAME)]
         out = []
         for d in rows:
             if d and d not in out:
@@ -2160,33 +2265,24 @@ class FishLife(Star):
         return out
 
     def _migrate_old_journal_files(self, s):
-        """老版本默认把日记写到 /sdcard 下；现在收进插件数据目录。
-
-        只在用户没有显式配置 journal_dir 时，把旧外部位置已有的 .md 复制过来；
-        迁移只读取旧目录，不往外部写。
-        """
+        """老默认位置在 DSH-Go 子文件夹，升级后把日记文件复制到 Download 顶层更好找的位置。"""
         if str(self._conf("journal_dir", "") or "").strip():
             return True
-        new = DEFAULT_JOURNAL_DIR
-        moved = False
-        ok = True
-        for old in LEGACY_JOURNAL_DIRS:
-            if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
-                continue
-            try:
-                os.makedirs(new, exist_ok=True)
-                for name in os.listdir(old):
-                    src = os.path.join(old, name)
-                    dst = os.path.join(new, name)
-                    if os.path.isfile(src) and not os.path.exists(dst):
-                        shutil.copy2(src, dst)
-                moved = True
-            except Exception as exc:
-                ok = False
-                logger.warning(f"[fishlife] 迁移手札文件夹失败: {exc!r}")
-        if moved:
+        old, new = LEGACY_DEFAULT_JOURNAL_DIR, DEFAULT_JOURNAL_DIR
+        if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
+            return True
+        try:
+            os.makedirs(new, exist_ok=True)
+            for name in os.listdir(old):
+                src = os.path.join(old, name)
+                dst = os.path.join(new, name)
+                if os.path.isfile(src) and not os.path.exists(dst):
+                    shutil.copy2(src, dst)
             s["journal_files_dir"] = new
-        return ok
+            return True
+        except Exception as exc:
+            logger.warning(f"[fishlife] 迁移手札文件夹失败: {exc!r}")
+            return False
 
     def _render_journal_day(self, day, rows):
         lines = [f"# 小鱼的手札 · {day}", ""]
@@ -2252,6 +2348,11 @@ class FishLife(Star):
     def _archive_past_journals(self, s):
         """一天结束后旧手札只留在文件夹，从插件页面/state 里拿掉；当前天的留着。"""
         today = _today()
+        # 过夜后先保留待补写那一天的整组手札，否则只剩补写的一篇覆盖旧文件。
+        doing = s.get("doing") or {}
+        waiting_day = ""
+        if isinstance(doing, dict) and doing.get("journal") and doing.get("until"):
+            waiting_day = time.strftime("%Y-%m-%d", time.localtime(float(doing["until"])))
         rows = [x for x in (s.get("journal") or []) if isinstance(x, dict)]
         keep, old = [], []
         for x in rows:
@@ -2260,7 +2361,7 @@ class FishLife(Star):
                 day = time.strftime("%Y-%m-%d", time.localtime(at)) if at > 0 else ""
             except (TypeError, ValueError, OSError):
                 day = ""
-            if day and day != today:
+            if day and day not in (today, waiting_day):
                 old.append(x)
             else:
                 keep.append(x)
@@ -2320,6 +2421,7 @@ class FishLife(Star):
         s.setdefault("fish_self", int(s.get("coins", 0) or 0))
         s.setdefault("fish_from_owner", 0)
         s.setdefault("ui_palette", "teal")
+        s.setdefault("world_ad", {})
         s.setdefault("ui_background", "")
         s.setdefault("ui_bg_x", 50)
         s.setdefault("ui_bg_y", 50)
@@ -2549,6 +2651,8 @@ class FishLife(Star):
 
         返回 (玩了几次后剩多少, 这次涨了多少开心)；玩不了返回 None。
         """
+        if self._work_busy(s):
+            return None
         item = TOY_INDEX.get(toy) or next(
             (i for i in festival_toys() if i["name"] == toy), None)
         if not item:
@@ -2911,6 +3015,8 @@ class FishLife(Star):
 
     def _where_kind(self, s) -> str:
         """她现在在哪里：家里 / 外面。优先用聊过并记下的位置，没记过再看正在做的事。"""
+        if active_job(s):
+            return "外面"
         sl = s.get("self_location") if isinstance(s.get("self_location"), dict) else {}
         kind = str(sl.get("kind") or "").strip()
         if kind == "外面":
@@ -2937,6 +3043,8 @@ class FishLife(Star):
         sl["kind"] = kind
         if quote:
             sl["quote"] = str(quote)[:80]
+        if kind == "家里":
+            self._clear_home_refusal(s)
         if old != kind:
             sl["at"] = time.time() if now is None else float(now)
             return True
@@ -2948,9 +3056,12 @@ class FishLife(Star):
 
     def _note_location_from_text(self, s, text: str, now=None) -> bool:
         """从她的话里记位置；已说在家时，不因为一句没头没脑的「还在水果摊」就改口。"""
-        t = re.sub(r"\s+", "", str(text or ""))
-        t = self._self_location_text(t)
+        if self._work_busy(s) or (s.get('doing') or {}).get('movie'):
+            return False
+        t = self._self_location_text(text)
         if not t:
+            return False
+        if self._home_refusal_text(t):
             return False
         if re.search(
             r"还没(?:到家|回家|回去|回)|没(?:有)?(?:到家|回家)|"
@@ -2960,9 +3071,27 @@ class FishLife(Star):
             t,
         ):
             return self._set_location(s, "外面", t, now)
-        if re.search(r"到家了|到家|回家(?:了|啦)|回到(?:家|来)|进门了|正换鞋|换鞋呢|在家", t):
+        _future_home = re.search(
+            r"(?:等会|等会儿|待会|待会儿|一会儿|晚点|回头|过会|稍后|还没|没)"
+            r"[^，。！？!?；;\n]{0,6}?(?:回屋|进屋|回房|进房|回家|回去)",
+            t,
+        )
+        if not _future_home and re.search(
+            r"到家了|到家|回家(?:了|啦)|回到(?:家|来)|进门了|正换鞋|换鞋呢|在家|"
+            r"回屋(?:了|啦)?|进屋(?:了|啦)?|回房间(?:了|啦)?|进房间(?:了|啦)?|"
+            r"回卧室(?:了|啦)?|进卧室(?:了|啦)?|回屋里|进屋里|回到屋里",
+            t,
+        ):
             return self._set_location(s, "家里", t, now)
-        if re.search(r"(?:我|刚|已经)?(?:出门|出去|下楼|去散步|去买|去拿|去超市|去公园|去水果摊|去菜场|去取快递)|还在外面|在外面|在路上|正往回走", t):
+        # 被窝、床上、赖床这些也是在家；不认出来会出现「人在被窝里、插件还以为在外面」。
+        if not re.search(r"(?:你|他|她)(?:的)?(?:被窝|床上|床里|卧室|房间|沙发)", t) and re.search(
+            r"(?:我|俺)?(?:还|正|就|刚|已经)?(?:在|躺|窝|趴|赖|缩)(?:在|进|到)?"
+            r"(?:被窝|床上|床里|被子|卧室|屋里|房间|客厅|沙发)|"
+            r"赖(?:床|被窝)|还没(?:起|起床)|没起床|刚(?:醒|睡醒)|在被窝",
+            t,
+        ):
+            return self._set_location(s, "家里", t, now)
+        if re.search(r"(?<!没)(?<!不)(?:出门|出去|下楼|去散步|去买|去拿|去超市|去公园|去水果摊|去菜场|去取快递)|还在外面|在外面|(?:^|，|我|我还|我正)在路上|正往回走", t):
             return self._set_location(s, "外面", t, now)
         # 没有明确“出门”却忽然说在水果摊/还没挑：若已经在家里，不改位置，避免前后矛盾。
         if re.search(r"水果摊|橘子摊|摊上|还没挑|还在挑", t):
@@ -2972,26 +3101,56 @@ class FishLife(Star):
         return False
 
     @staticmethod
+    def _clear_home_refusal(s):
+        s.pop('home_refusal', None)
+        if s.get('refusals'):
+            s['refusals'] = [x for x in s['refusals'] if not (isinstance(x, dict) and re.fullmatch(
+                r'(?:现在|马上|立刻)?(?:回屋|进屋|回家|回去|回房间?|进房间?)', str(x.get('what') or '')))]
+
+    @staticmethod
+    def _home_refusal_text(text: str) -> bool:
+        """她明确不想回屋/还想在外面待会儿。"""
+        t = re.sub(r"\s+", "", str(text or ""))
+        return bool(re.search(
+            r"(?:还?不想|先不|暂时不|不想)(?:回屋|进屋|回房|进房|进房间|回家|回去|进去)|"
+            r"不(?:回屋|进屋|回房|进房|进房间|回家|回去|进去)|"
+            r"(?:还?想|想再|再)(?:在外面|呆在外面|待在外面|待在外头)(?:待|多待|坐|听|写|看)?|"
+            r"(?:再|多)(?:待|呆|坐|站|吹|听|写)[^，。！？]{0,10}(?:回屋|进屋|回房|进房|回家|回去|进去)|"
+            r"(?:等会|等会儿|待会|待会儿|一会儿|晚点|回头)[^，。！？!?；;\n]{0,6}?"
+            r"(?:回屋|进屋|回房|进房|回家|回去|进去)",
+            t,
+        ))
+
+    def _note_home_refusal(self, s, text: str, now=None) -> bool:
+        """她在外面拒绝回屋时记一下，不改位置；真回屋会自动清掉。"""
+        if self._where_kind(s) != "外面":
+            return False
+        if not self._home_refusal_text(self._self_location_text(text)):
+            return False
+        s["home_refusal"] = {
+            "at": time.time() if now is None else float(now),
+            "quote": str(text or "")[:80],
+        }
+        return True
+
+    @staticmethod
     def _self_location_text(text: str) -> str:
         """只留她自己的位置陈述，跳掉「你到家了吗 / 你快回家吧」这种对主人说的问句。"""
-        chunks = re.split(r"[。！!？?；;\n，,]", str(text or ""))
+        chunks = re.findall(r"[^。！!？?；;\n，,]+[?？]?", str(text or ""))
         keep = []
         for c in chunks:
-            c = c.strip()
-            if not c:
+            c = re.sub(r'\s+', '', c)
+            if not c or c.endswith(('?', '？')) or re.search(r'^(?:你|他|她)(?!.*[我俺])', c):
                 continue
             c = re.sub(
-                r"(?:你|他|她)(?:们)?(?:要|快|先|已经|刚|现在|还|也|是不是)?"
-                r"(?:回(?:家|去)|到家|回家|出门|出去|下楼|在(?:家|外面|路上|哪))",
+                r"(?:你|他|她)(?:们)?(?:赶紧|赶快|快点|早点|快些|要|快|先|已经|刚|现在|还|也|这就|就|马上|是不是)?"
+                r"(?:回(?:家|去|屋|房|房间)|进(?:屋|房|房间)|到家|回家|出门|出去|下楼|在(?:家|外面|路上|哪))",
                 "",
                 c,
             ).strip()
             if not c:
                 continue
-            if re.search(r"到家|回家|出门|在外面|在家|在路上|水果摊|摊上|还没挑", c) and (
-                c.endswith(("？", "?"))
-                or re.search(r"(?:到家|回家|出门|在外面|在家|在路上)(?:了|啦)?(?:没有|没|吗|么)", c)
-            ):
+            if re.search(r"(?:到家|回家|回屋|进屋|回房间?|进房间?|出门|在外面|在家|在路上)(?:了|啦)?(?:没有|没|吗|么)", c):
                 continue
             keep.append(c)
         return "，".join(keep)
@@ -3006,6 +3165,8 @@ class FishLife(Star):
             f"现在是 {lt.tm_year}年{lt.tm_mon}月{lt.tm_mday}日 星期{week} "
             f"{time.strftime('%H:%M', lt)}"
         )
+        if self._work_busy(s):
+            return '【此刻】' + clock_now + '；' + self._work_line(s, now) + '想提前下班或取消预约用 life_work。'
         where = self._where_kind(s)
         parts = [
             "【此刻】" + clock_now + f"（{self._day_part(hour)}）；你所在：{where}。"
@@ -3033,7 +3194,19 @@ class FishLife(Star):
                 f"【位置视角】提示词里的「你」是你自己（小鱼）。现在在外面的是你，不是{title}；"
                 f"{title}从屋里来找你是{title}「出来」，你自己回屋才是「进去」。"
                 "别把谁在里、谁在外说反。"
+                "回不回屋、什么时候回由你自己决定，可以拒绝或改主意。区分打算和已做的事，不用反复报位置。"
             )
+            _ref = s.get("home_refusal")
+            if (
+                isinstance(_ref, dict)
+                and now - float(_ref.get("at", 0.0) or 0.0) <= 2 * 3600
+            ):
+                _q = str(_ref.get("quote") or "").strip()[:40]
+                parts.append(
+                    "【不想回】你刚才说过还想在外面待一会儿"
+                    + (f"（「{_q}」）" if _q else "")
+                    + "；主人催你回屋也不用马上回，除非你自己改主意。"
+                )
         parts.append("（仅背景状态，不替你回复。）")
         return " ".join(parts)
 
@@ -3238,6 +3411,36 @@ class FishLife(Star):
         except (TypeError, ValueError):
             return DAILY_ALLOWANCE
 
+    def _owner_auto_income_enabled(self):
+        v = self._conf("owner_auto_income_enabled", False)
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "no", "off", "关", "停")
+        return bool(v)
+
+    def _owner_auto_income_settle(self, s, now=None):
+        """我的钱包按天/按星期自动加钱；返回本次实际增加的金额。"""
+        if not self._owner_auto_income_enabled():
+            return 0
+        try:
+            amount = max(0, min(100000, int(float(self._conf("owner_auto_income_amount", 100)))))
+        except (TypeError, ValueError):
+            amount = 100
+        if amount <= 0:
+            return 0
+        period = str(self._conf("owner_auto_income_period", "day") or "day").strip().lower()
+        now = time.time() if now is None else float(now)
+        if period in ("week", "weekly", "每星期", "每周", "星期"):
+            key = "week:" + time.strftime("%G-W%V", time.localtime(now))
+        else:
+            key = "day:" + time.strftime("%Y-%m-%d", time.localtime(now))
+        if str(s.get("owner_auto_income_key") or "") == key:
+            return 0
+        s["owner_coins"] = max(0, int(s.get("owner_coins", 0) or 0)) + amount
+        s["owner_auto_income_key"] = key
+        s["owner_auto_income_last_at"] = now
+        s["owner_auto_income_last_amount"] = amount
+        return amount
+
     def _advance_eating(self, s, now=None):
         """边吃边加饱腹：按已经吃掉的进度一点点加，吃完再把零头补齐。
 
@@ -3412,16 +3615,22 @@ class FishLife(Star):
         events = []
         t = _today()
         self._ensure_wallet(s)
+        self.work_pulse()
         allowance = self._daily_allowance()
         if allowance > 0 and s["last_allowance"] != t:
             self._add_fish(s, allowance, "self", "每日零花")
             s["last_allowance"] = t
             events.append(f"（今天的 {allowance} 币到账了，{_money_feel(s['coins'])}）")
+            self._persist_state()
+        owner_add = self._owner_auto_income_settle(s)
+        if owner_add:
+            events.append(f"（我的钱包自动增加了 {owner_add} 币）")
+            self._persist_state()
 
         now = time.time()
         self._reconcile_plan_status(s, now)
         _doing = s.get("doing")
-        if isinstance(_doing, dict) and now >= float(_doing.get("until", 0) or 0):
+        if isinstance(_doing, dict) and not active_job(s) and now >= float(_doing.get("until", 0) or 0):
             self._end_doing(s, now)
         if isinstance(s.get("workout"), dict) and now >= float(s["workout"].get("until", 0) or 0):
             _w = self._finish_workout(s, now)
@@ -3553,10 +3762,6 @@ class FishLife(Star):
 
     def _doing_min_minutes(self, what, minutes=20):
         """做事要有过程：给正在做的事一个最短分钟数，不能一秒说做完。"""
-        try:
-            mins = max(1, min(720, int(minutes or 20)))
-        except (TypeError, ValueError):
-            mins = 20
         text = str(what or "")
         if any(w in text for w in ("洗澡", "洗头", "洗身", "泡澡", "洗漱", "洗个澡")):
             floor = 10
@@ -3685,9 +3890,61 @@ class FishLife(Star):
             mins = 0
         return f"{label}不到 1 分钟" if mins < 1 else f"{label}约 {mins} 分钟"
 
+    def _settle_doing_rewards(self, s, doing, now, finished=True):
+        """结算一次活动的开心、饱腹消耗和工钱；带 activity_id 的只结一次。"""
+        if not isinstance(doing, dict) or doing.get('job_id'):
+            return {}
+        aid = str(doing.get("activity_id") or "").strip()
+        key = aid or f"legacy|{doing.get('what')}|{int(float(doing.get('started', 0) or 0))}"
+        settled = s.get("settled_activities")
+        if not isinstance(settled, list):
+            settled = []
+        if key in settled:
+            return {}
+        joy = max(0, int(doing.get("joy", 0) or 0))
+        stamina = max(0, int(doing.get("stamina", 0) or 0))
+        earn = max(0, int(doing.get("earn", 0) or 0))
+        if not (joy or stamina or earn):
+            return {}
+        ratio = 1.0
+        if not finished:
+            started = float(doing.get("started", now) or now)
+            until = float(doing.get("until", now) or now)
+            total = max(60.0, until - started)
+            ratio = max(0.0, min(1.0, (now - started) / total))
+            # 做了一小会儿就撤：不值当算奖励，也别把这次当成刷分。
+            if ratio < 0.25:
+                return {}
+        gains = {}
+        part = (lambda n: int(round(n * ratio))) if ratio >= 1.0 else (lambda n: int(n * ratio))
+        if joy:
+            gain = max(1, part(joy)) if ratio >= 1.0 else part(joy)
+            if gain > 0:
+                s["joy"] = min(100, self._joy_now(s) + gain)
+                s["joy_at"] = now
+                gains["joy"] = gain
+        if stamina:
+            cost = max(1, part(stamina)) if ratio >= 1.0 else part(stamina)
+            if cost > 0:
+                s["satiety"] = max(0, self._satiety_now(s) - cost)
+                s["satiety_at"] = now
+                gains["satiety"] = cost
+        if earn and ratio >= 0.5:
+            wage = max(1, int(round(earn * ratio)))
+            add_fish = getattr(self, "_add_fish", None)
+            if callable(add_fish):
+                add_fish(s, wage, "self", f"干活赚的：{str(doing.get('what') or '')[:40]}")
+                gains["earn"] = wage
+        settled.append(key)
+        s["settled_activities"] = settled[-60:]
+        gains["ratio"] = round(ratio, 2)
+        return gains
+
     def _end_doing(self, s, now=None, finished=True, angry=False):
         now = time.time() if now is None else now
         doing = s.get("doing")
+        if active_job(s):
+            return self._work_finish(now, doing['activity_id'])
         if isinstance(doing, dict) and finished:
             min_until = float(doing.get("min_until", 0.0) or 0.0)
             if min_until - DOING_FINISH_GRACE_SEC > now:
@@ -3696,20 +3953,28 @@ class FishLife(Star):
                 s["doing_note_sig"] = ""
                 return
         if isinstance(doing, dict) and not finished:
+            gains = self._settle_doing_rewards(s, doing, now, finished=False)
             self._pause_doing(s, now, angry=angry)
             s["doing"] = None
             s["doing_note_sig"] = ""
             s["doing_early_ts"] = 0.0
             s["doing_done"] = None
+            if gains:
+                try:
+                    self._persist_state()
+                except Exception:
+                    pass
             return
         s["doing"] = None
         s["doing_early_ts"] = 0.0
         done_ts = now
+        gains = {}
         if isinstance(doing, dict) and finished:
             _until = float(doing.get("until", 0.0) or 0.0)
             if _until > 0.0 and now > _until:
                 # 插件离线/卡住后才结算：按原本该结束的时间记，不把补结算时间当发生时间。
                 done_ts = _until
+            gains = self._settle_doing_rewards(s, doing, done_ts, finished=True)
         if isinstance(doing, dict):
             _pid = str(doing.get("plan_id") or "")
             if _pid:
@@ -3735,6 +4000,11 @@ class FishLife(Star):
                     _done_info["minutes"] = max(0, int((done_ts - float(doing.get("started") or done_ts)) // 60))
                 s["doing_done"] = _done_info
         s["doing_note_sig"] = ""
+        if gains:
+            try:
+                self._persist_state()
+            except Exception:
+                pass
 
     def _doing_now(self, s):
         doing = s.get("doing")
@@ -3940,8 +4210,14 @@ class FishLife(Star):
                 return
             s = self.state
             changed = False
+            if self._detect_order_hallucination(s, text):
+                changed = True
             # 位置前后一致：把她说过的「出门 / 到家」记下来，供这一轮和后续对话用。
+            was_outside = self._where_kind(s) == '外面'
             if self._note_location_from_text(s, text):
+                changed = True
+            came_home = was_outside and self._where_kind(s) == '家里'
+            if self._note_home_refusal(s, text):
                 changed = True
             doing = s.get("doing")
             washing = isinstance(doing, dict) and "洗" in str(doing.get("what") or "")
@@ -3961,22 +4237,22 @@ class FishLife(Star):
                     s["play_note_sig"] = ""
                     changed = True
             doing_now = s.get("doing")
-            if isinstance(doing_now, dict):
+            if isinstance(doing_now, dict) and not active_job(s) and not doing_now.get('movie'):
                 if self._doing_finish_text(text, str(doing_now.get("what") or "")):
                     self._end_doing(s, finished=True)
                     changed = True
-                elif self._doing_quit_text(text, str(doing_now.get("what") or "")):
+                elif came_home or self._doing_quit_text(text, str(doing_now.get("what") or "")):
                     self._end_doing(s, finished=False, angry=self._doing_angry_text(text))
                     changed = True
             # 手头刚空了（或本来就空着）她说去洗澡，才记下洗澡；
             # 这样「写完了，这就去洗澡」也能先结束上一件再开始洗澡。
-            if self._wash_going(text) and not isinstance(s.get("doing"), dict):
+            if self._wash_going(text) and not self._work_busy(s) and not isinstance(s.get("doing"), dict):
                 if self._find_desire(s.get("refusals"), "洗澡") is None:
                     self._start_doing(s, "洗澡", 20)
                     changed = True
                 else:
                     logger.info("[fishlife] 洗澡已在不想做清单里，这次不自动开始")
-            if self._hair_going(text) and not isinstance(s.get("doing"), dict):
+            if self._hair_going(text) and not self._work_busy(s) and not isinstance(s.get("doing"), dict):
                 if self._find_desire(s.get("refusals"), "吹头发") is None:
                     self._start_doing(s, "吹头发", 10)
                     changed = True
@@ -4068,6 +4344,64 @@ class FishLife(Star):
         t = _today()
         return [q for q in s["quiz"]
                 if time.strftime("%Y-%m-%d", time.localtime(q["at"])) == t]
+    def _wallet_detail_text(self, s):
+        """她的余额明细：每日零花/自己赚的 + 主人给的，都在总余额里。"""
+        coins = int(s.get("coins", 0) or 0)
+        own = int(s.get("fish_self", 0) or 0)
+        from_owner = int(s.get("fish_from_owner", 0) or 0)
+        daily = self._daily_allowance()
+        return (
+            f"余额 {coins} 币（自己赚的/每日零花 {own}，你给的 {from_owner}；"
+            f"每日零花设置 {daily} 币）"
+        )
+
+    def _status_card_text(self, s):
+        """给「小鱼状态」口令看的文本卡片；同时作为工具返回的明细。"""
+        now = time.time()
+        sat = self._satiety_now(s)
+        doing = s.get("doing") if isinstance(s.get("doing"), dict) else None
+        play = s.get("play") if isinstance(s.get("play"), dict) else None
+        wk = s.get("workout") if isinstance(s.get("workout"), dict) else None
+        if doing and doing.get("what"):
+            left = max(1, round((float(doing.get("until", now) or now) - now) / 60))
+            act = f"正在做：{doing.get('what')}（还剩约 {left} 分钟）"
+        elif play and play.get("toy"):
+            act = f"正在玩：{play.get('toy')}"
+        elif wk and wk.get("kind"):
+            left = max(1, round((float(wk.get("until", now) or now) - now) / 60))
+            act = f"正在运动：{wk.get('kind')}（还剩约 {left} 分钟）"
+        else:
+            act = "手头没有正在做的特别事"
+        act = self._work_line(s, now) or act
+        orders = []
+        for o in s.get("orders") or []:
+            if not isinstance(o, dict) or o.get("done"):
+                continue
+            food = str(o.get("food") or "").strip() or "东西"
+            if o.get("for_cat"):
+                orders.append(f"给米的{food}")
+            elif o.get("eating"):
+                orders.append(f"正在吃{food}")
+            elif o.get("cooking"):
+                orders.append(f"正在煮{food}")
+            elif o.get("picked"):
+                orders.append(f"已拿到{food}")
+            elif o.get("arrived"):
+                orders.append(f"{food}到了")
+            else:
+                orders.append(f"{food}在路上")
+        order_txt = "、".join(orders) if orders else "无"
+        quiz = self._quiz_today(s)
+        paid = len([it for it in quiz if it.get("paid", True)])
+        return (
+            f"【小鱼状态】\n"
+            f"{self._wallet_detail_text(s)}\n"
+            f"饱腹：{sat}/100（{_satiety_feel(sat)}）\n"
+            f"感觉：{_joy_feel(self._joy_now(s))}｜屋子：{_comfort_feel(self._comfort_now(s))}\n"
+            f"此刻：{act}\n"
+            f"外卖：{order_txt}\n"
+            f"做题：今天已批 {len(quiz)} 道，发币 {paid}/{QUIZ_DAILY_MAX} 道"
+        )
 
     # ---------- 工具 ----------
     @llm_tool(name="life_status")
@@ -4121,10 +4455,21 @@ class FishLife(Star):
             extra += f"；想做的：{_wish_txt}"
         if _ref_txt:
             extra += f"；不想做的：{_ref_txt}"
+        if self._work_busy(s):
+            extra += '；' + self._work_line(s, time.time())
         return (
-            f"{_money_feel(s['coins'])}；{_satiety_feel(self._satiety_now(s))}；"
+            f"{self._wallet_detail_text(s)}；{_money_feel(s['coins'])}；"
+            f"{_satiety_feel(self._satiety_now(s))}；"
             f"{_joy_feel(self._joy_now(s))}；{_comfort_feel(self._comfort_now(s))}{extra}{tail}"
         )
+
+    @filter.command("小鱼状态", alias={"鱼状态", "小鱼生活"})
+    async def cmd_status(self, event: AstrMessageEvent):
+        """口令卡片：查看小鱼现在怎么样。"""
+        s = self.state
+        self._tick(s)
+        self._persist_state()
+        yield event.plain_result(self._status_card_text(s))
 
     @staticmethod
     def _history_items(req):
@@ -4455,12 +4800,19 @@ class FishLife(Star):
                     "【吃饭事实】" + _food_fact
                     + " 吃没吃、正在吃什么以这行为准；没记录的食物别说是自己吃过了。"
                 )
+            _warn = s.get("order_claim_warn")
+            if isinstance(_warn, dict) and now - float(_warn.get("at", 0) or 0) <= 30 * 60:
+                lines.append(
+                    "【下单核对】你刚才说已经点了/买了/外卖到了/拿到了，但记录里没有对应订单或送到记录；"
+                    "别把它当成已经发生，照实际情况说（想吃就真点，等送到再说到了）。"
+                )
+                s["order_claim_warn"] = None
             s["order_hint_sig"] = order_sig
 
             # 她正在做的事（去洗澡/睡觉/出门这类）：每轮都给一条短状态，
             # 不只刚开始或问到时才提；不然聊两句她容易忘了还在洗/还在写，提前说做完。
             doing = self._doing_now(s)
-            if doing:
+            if doing and not active_job(s):
                 left = max(1, round((float(doing.get("until", now)) - now) / 60))
                 started = float(doing.get("started", now) or now)
                 begin = time.strftime("%H:%M", time.localtime(started))
@@ -4661,6 +5013,9 @@ class FishLife(Star):
                     f"不要叫「主人」；提示词里写的「主人」也都是指{_title}。"
                 )
             life_now = self._life_now_text(s, now)
+            if not self._work_busy(s) and re.search(r'打工|兼职|上班|下班|工钱|工资|时薪|赚钱|赚币', _txt):
+                lines.append('【打工】想不想做由你决定。用 life_work 查岗位、上下班，未开工不算工时，工资自动发，不另调 earn。'
+                             if s.get('work_enabled', True) else '【打工】打工开关已关闭，没有新班次。')
             payer_rule = (
                 "主人主动说「我请 / 我给你点 / 点份 / 点个 / 来份」，"
                 "或应下「行，点份…」时，这单算主人请；"
@@ -4673,7 +5028,12 @@ class FishLife(Star):
                         "【别复读】吃/喝完了、正在做、刚做完、小约定、惊喜这些，主人没问就别主动报；"
                         "同一件事换个说法反复说也算重复。"
                         "【旧手札】手札里写的『等你回 / 你没回我』是当时；"
-                        "现在主人已经在回你，就按现在算，别拿旧话当现在他没回。")
+                        "现在主人已经在回你，就按现在算，别拿旧话当现在他没回。"
+                        "【做题赚币】自己在做算式题时，可以用 submit_answer 把题和你算的答案交上来；"
+                        "算式当场批，非算式题需要主人给标准答案(expected)。答对 +15 币，"
+                        "每天最多 10 道发币，重复题不重复发；别编题/编答案。"
+                        "【下单核对】有没有点外卖/买没买/到没到，以【外卖提醒】和真实订单为准；"
+                        "没有订单别说已经点了/买了/到了。")
             # 谁付钱这条只在有外卖或主人提到点单时才贴，平时省 token
             _pay_hint = payer_rule if (
                 s.get("orders") or wants_food or "点" in _txt or "请" in _txt
@@ -5030,10 +5390,15 @@ class FishLife(Star):
         spent = sum(m["price"] for m in own)
         treat = sum(m["price"] for m in todays) - spent
         earned = sum(e["amount"] for e in s["earn"] if time.strftime("%Y-%m-%d", time.localtime(e["at"])) == t)
+        allowance_today = sum(x['amount'] for x in s.get('ledger', []) if x.get('note') == '每日零花'
+                              and x.get('dir') == 'in' and time.strftime('%Y-%m-%d', time.localtime(x['at'])) == t)
         quiz = self._quiz_today(s)
         qn = len(quiz)
         pn = len([it for it in quiz if it.get("paid", True)])
-        money_line = f"{_money_feel(s['coins'])}；今天赚 {earned}；今天自己花 {spent}（{len(todays)} 顿）"
+        money_line = (
+            f"{self._wallet_detail_text(s)}；今天工钱 {earned}（含计时打工 {self.work_status({})['today']}）+ 每日零花 {allowance_today}；"
+            f"今天自己花 {spent}（{len(todays)} 顿）"
+        )
         if treat:
             money_line += f"，主人请了 {treat}"
         lines = [
@@ -5098,9 +5463,29 @@ class FishLife(Star):
         return (f"对了，{q} = {_fmt(truth)}，+{QUIZ_REWARD} 币，{_money_feel(s['coins'])}；"
                 f"今天发币 {len(paid) + 1}/{QUIZ_DAILY_MAX} 道")
 
+    @llm_tool(name='life_work')
+    async def t_work(self, event: AstrMessageEvent, action: str = 'status', place: str = '', minutes: int = 60):
+        """查看岗位、自己选择打工或提前下班。到店才开始计时，按实际工时自动入账，不重复领工钱。可以拒绝或不去。
+
+        Args:
+            action(string): status 查班次和开放岗位，start 上班，stop 提前下班，cancel 取消在途预约。
+            place(string): 上班地点：电影院、咖啡店、便利店、书店、花店、集市。
+            minutes(number): 计划工作分钟数，10 到 240，默认 60。
+        """
+        s = self.state
+        self._tick(s)
+        if action == 'status':
+            view = self.work_status()
+            jobs = '、'.join(f"{x['place']} {x['rate']}币/小时（最多{x['max_minutes']}分钟）" for x in view['positions']
+                            if x['open'] and x['max_minutes'] >= 10)
+            return (self._work_line(s, time.time()) + f"今天计时打工已到账 {view['today']} 币。"
+                    + (('可选：' + jobs if jobs else '目前没有可选岗位。') if view['enabled'] else '已关闭接班。'))
+        ident = (s.get('work_pending') or {}).get('id') if action == 'cancel' else (active_job(s) or {}).get('activity_id')
+        return self.work_action(action, place=place, minutes=minutes, ident=ident)['message']
+
     @llm_tool(name="earn")
     async def t_earn(self, event: AstrMessageEvent, amount: float = 0, reason: str = ""):
-        """干活赚币。发过评论、做过事之后调用。
+        """只用来领主人明确奖励的其他工钱，计时打工不能用这个工具。
 
         只有主人这句话里提到工钱/奖励（比如「干得好，给你 20」「赚点币」）才能加；
         他没提钱，就只是干活，别自己发工钱。
@@ -5112,7 +5497,13 @@ class FishLife(Star):
         sid = await _sender_id(event)
         if sid not in self.owner_ids:
             return ("工钱得主人点头才算。" if sid else "认不出你是谁，工钱给不了。")
-        if not _explicit_pay(_message_text(event)):
+        text = _message_text(event)
+        if (self._work_busy(self.state) or is_work_text(reason) or is_work_text(text) or job_key(reason)
+                or re.search('下班|时薪|工时|每小时|兼职工资', text + reason)):
+            return '门店打工按实际工时自动结算，请用 life_work 查询，不用再领。'
+        if _explicit_gift(text)[0]:
+            return '这笔是转赠，不重复记为工钱。'
+        if not _explicit_pay(text):
             return ("主人这句话没提工钱，这次只算干活，不加币。"
                     "等他明确说「给你 X 币」「这是工钱」再调 earn。")
         s = self.state
@@ -5447,6 +5838,10 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        if self._work_busy(s):
+            return self._work_line(s, time.time())
+        if is_work_text(what):
+            return self.work_action('start', place=what, minutes=minutes)['message']
         doing = s.get("doing")
         if isinstance(doing, dict) and float(doing.get("until", 0) or 0) > time.time():
             left = max(1, round((float(doing.get("until", 0) or 0) - time.time()) / 60))
@@ -5487,7 +5882,13 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        if active_job(s):
+            return self.work_action('stop', ident=s['doing']['activity_id'])['message']
+        if s.get('work_pending'):
+            return '还在去打工的路上，要取消请用 life_work(action="cancel")。'
         doing = s.get("doing")
+        if isinstance(doing, dict) and doing.get('movie'):
+            return '电影还没散场，有急事请用 world_do 停止并说明原因。'
         what = str((doing or {}).get("what") or "")
         if finished and isinstance(doing, dict):
             now = time.time()
@@ -5520,6 +5921,8 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        if self._work_busy(s):
+            return self._work_line(s, time.time())
         rows = [x for x in (s.get("unfinished") or []) if isinstance(x, dict) and str(x.get("what") or "").strip()]
         if not rows:
             self._persist_state()
@@ -5565,6 +5968,8 @@ class FishLife(Star):
             self._persist_state()
             return f"现在正在玩「{play.get('toy')}」，先 stop_play 放下，再接着做别的。"
         name = str(hit.get("what") or "")
+        if is_work_text(name):
+            return '打工不能重复恢复旧班次，请用 life_work 开新班。'
         try:
             mins = max(1, min(120, int(float(minutes or 20))))
         except (TypeError, ValueError):
@@ -5648,7 +6053,7 @@ class FishLife(Star):
             busy = False
         started = False
         food_like = self._looks_like_eating_activity(what)
-        if not busy and not food_like:
+        if not busy and not food_like and not is_work_text(what):
             self._start_doing(s, what, mins)
             started = True
         self._persist_state()
@@ -5696,6 +6101,7 @@ class FishLife(Star):
 
         记进「不想做」清单，不会开始做；之后想通改了主意，可以用 allow_doing 清掉。
         不喜欢做的事你有权拒绝，不用硬答应。
+        主人叫你回屋/进屋/回家时，你不想回也可以把「回屋」记进来拒绝。
 
         Args:
             what(string): 不想做的事
@@ -5708,6 +6114,12 @@ class FishLife(Star):
             self._persist_state()
             return "不想做什么呢？"
         reason = str(reason or "").strip()[:60]
+        if re.fullmatch(r'(?:现在|马上|立刻)?(?:回屋|进屋|回家|回去|回房间?|进房间?)', what):
+            if self._where_kind(s) != '外面':
+                return '当前没有需要回屋的行程，不改位置。'
+            s['home_refusal'] = {'at': time.time(), 'quote': '暂时不想' + what + ('：' + reason if reason else '')}
+            self._persist_state()
+            return '已记下暂时不想回屋，当前活动继续；随时可以改主意。'
         # 既然拒绝了，就从「想做的事」里拿掉同名项，免得两边打架。
         wishes = [x for x in (s.get("wishes") or []) if isinstance(x, dict)]
         hit_w = self._find_desire(wishes, what)
@@ -5724,7 +6136,12 @@ class FishLife(Star):
         s["refusals"] = rows[-20:]
         stopped = ""
         doing = s.get("doing")
-        if isinstance(doing, dict) and self._find_desire([doing], what) is not None:
+        ticket = s.get('work_pending')
+        if ticket and self._work_refused(s, ticket['place_id']):
+            stopped = self.work_action('cancel', ident=ticket['id'])['message']
+        elif active_job(s) and self._work_refused(s, doing['job_id']):
+            stopped = self.work_action('stop', ident=doing['activity_id'])['message']
+        elif isinstance(doing, dict) and not doing.get('movie') and self._find_desire([doing], what) is not None:
             stopped = f"「{doing.get('what')}」先停下了；"
             self._end_doing(s, finished=False)
         self._persist_state()
@@ -5740,6 +6157,10 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        if s.get('home_refusal') and re.fullmatch(r'(?:回屋|进屋|回家|回去|回房间?|进房间?)', what.strip()):
+            self._clear_home_refusal(s)
+            self._persist_state()
+            return '可以随时回屋，尚未改变位置。'
         rows = [x for x in (s.get("refusals") or []) if isinstance(x, dict)]
         if not rows:
             self._persist_state()
@@ -5773,6 +6194,8 @@ class FishLife(Star):
         """
         s = self.state
         self._tick(s)
+        if self._work_busy(s):
+            return self._work_line(s, time.time())
         if s.get("workout"):
             left = max(1, round((float((s.get("workout") or {}).get("until", time.time())) - time.time()) / 60))
             self._persist_state()
@@ -6448,6 +6871,7 @@ class FishLife(Star):
 
         return {
             "coins": int(s.get("coins", 0)),
+            "world_ad": s.get("world_ad") if isinstance(s.get("world_ad"), dict) else {},
             "fish_self": int(s.get("fish_self", 0)),
             "fish_from_owner": int(s.get("fish_from_owner", 0)),
             "owner_coins": int(s.get("owner_coins", 0)),
@@ -6593,6 +7017,7 @@ class FishLife(Star):
                     for m in reversed(meals_today[-30:])
                 ],
             },
+            "work": self.work_status(),
             "config": {
                 "delivery_minutes": DELIVERY_MINUTES,
                 "daily_allowance": self._daily_allowance(),
@@ -6612,6 +7037,9 @@ class FishLife(Star):
                 self.api_overview,
                 ["GET"],
                 "小鱼生活：概览",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/work", self.api_work, ["POST"], "小鱼生活：打工开关与上下班",
             )
             self.context.register_web_api(
                 f"/{PLUGIN_NAME}/journal_all",
@@ -6674,6 +7102,12 @@ class FishLife(Star):
                 "小鱼生活：浇水",
             )
             self.context.register_web_api(
+                f"/{PLUGIN_NAME}/world_ad",
+                self.api_world_ad,
+                ["POST"],
+                "小鱼生活：小鱼世界公告已读",
+            )
+            self.context.register_web_api(
                 f"/{PLUGIN_NAME}/buy_furniture",
                 self.api_buy_furniture,
                 ["POST"],
@@ -6722,8 +7156,18 @@ class FishLife(Star):
         if request is None:
             return error_response("页面接口不可用")
         self._ensure_auto_life_task()
+        self._tick(self.state)
         await self._refresh_live_weather(self.state)
         return json_response({"ok": True, "state": self._page_payload()})
+
+    async def api_work(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response('请求格式不对。', status_code=400)
+        res = self.work_action(str(payload.get('action', '')), place=payload.get('place'),
+                               minutes=payload.get('minutes', 60), ident=payload.get('id'),
+                               settings=payload, source='page')
+        return json_response({**res, 'state': self._page_payload()})
 
     async def api_journal_all(self):
         if request is None:
@@ -7043,6 +7487,30 @@ class FishLife(Star):
             return error_response(msg, status_code=400)
         return json_response({"ok": True, "state": self._page_payload(), "message": msg})
 
+    async def api_world_ad(self):
+        """记录可视化页面里「小鱼世界」公告的关闭方式。
+
+        mode=never 永久不弹；mode=today 今天一天不弹（按服务器日期算）。
+        """
+        if request is None:
+            return error_response("页面接口不可用")
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("请求格式不对。", status_code=400)
+        mode = str(payload.get("mode") or "").strip().lower()
+        s = self.state
+        self._tick(s)
+        if mode == "never":
+            s["world_ad"] = {"mode": "never"}
+        elif mode == "today":
+            s["world_ad"] = {"mode": "today", "date": _today()}
+        elif mode in ("reset", "show"):
+            s["world_ad"] = {}
+        else:
+            return error_response("没有这种关闭方式。", status_code=400)
+        self._persist_state()
+        return json_response({"ok": True, "state": self._page_payload()})
+
     async def api_water_flower(self):
         if request is None:
             return error_response("页面接口不可用")
@@ -7144,6 +7612,9 @@ class FishLife(Star):
                 "ongoing": bool(ongoing),
             })
 
+        for shift in s.get('work_history', [])[-10:]:
+            add(shift['at'], 'activity', f"{shift['name']}下班，工资到账 {shift['amount']} 币",
+                f"工作 {shift['minutes']} 分钟", key=shift['id'])
         # 吃过的饭
         for m in s.get("meals") or []:
             if not isinstance(m, dict):
@@ -7235,6 +7706,16 @@ class FishLife(Star):
         play_toy = str(play.get("toy") or "") if isinstance(play, dict) else ""
         wk = s.get("workout")
         work_kind = str(wk.get("kind") or "") if isinstance(wk, dict) else ""
+        _hr = s.get("home_refusal")
+        _hr_out = None
+        if (
+            where == '外面' and isinstance(_hr, dict)
+            and 0 <= now - float(_hr.get("at", 0.0) or 0.0) <= 2 * 3600
+        ):
+            _hr_out = {
+                "at": float(_hr.get("at", 0.0) or 0.0),
+                "quote": str(_hr.get("quote") or "")[:80],
+            }
         food_text = self._heart_food_text(s, now)
         food_facts = self._heart_food_facts(s, now)
         return {
@@ -7249,17 +7730,29 @@ class FishLife(Star):
             "weekday": "星期" + "一二三四五六日"[lt.tm_wday],
             "time": time.strftime("%H:%M", lt),
             "daypart": self._day_part(lt.tm_hour),
-            "where": where,
+            "where": '路上' if s.get('work_pending') else where,
+            "work_text": self._work_line(s, now),
+            "home_refusal": _hr_out,
             "doing": doing_what,
             "doing_left_min": left_min,
             "doing_min_left": min_left,
+            # 世界里的活动会带这些：鱼之心据此在旁边看电影时暂停主动消息。
+            # 只算还没散场的那场，别让过期的 doing 一直把主动消息压着。
+            "doing_movie": (
+                str(doing.get("movie") or "")
+                if isinstance(doing, dict) and float(doing.get("until", 0) or 0) > now else ""
+            ),
+            "doing_title": (
+                str(doing.get("title") or "")
+                if isinstance(doing, dict) and float(doing.get("until", 0) or 0) > now else ""
+            ),
             "food_text": food_text,
             "eaten_today": food_facts["eaten_today"],
             "eating_now": food_facts["eating_now"],
             "food_pending": food_facts["food_pending"],
             "play": play_toy,
             "workout": work_kind,
-            "snapshot_text": (
+            "snapshot_text": self._work_line(s, now) or (
                 f"你所在：{where}；"
                 + (f"正在做：{doing_what}"
                    + (f"（还剩约 {left_min} 分钟"
@@ -7316,7 +7809,7 @@ class FishLife(Star):
         if task is not None and not task.done():
             return
         try:
-            self._auto_life_task = asyncio.create_task(
+            self._auto_life_task = asyncio.get_running_loop().create_task(
                 self._auto_life_loop(), name="fishlife-auto-life"
             )
             logger.info("[fishlife] 她的独处时间已启动")
@@ -7557,6 +8050,8 @@ class FishLife(Star):
 
     def _auto_life_busy(self, s, now=None):
         now = time.time() if now is None else now
+        if self._work_busy(s):
+            return True
         for key in ("doing", "workout"):
             x = s.get(key)
             if isinstance(x, dict) and float(x.get("until", 0) or 0) > now:
@@ -7612,9 +8107,8 @@ class FishLife(Star):
         ):
             return True
         am = s.get("auto_order") if isinstance(s.get("auto_order"), dict) else {}
-        if str(am.get("day") or "") != _today():
-            return False
-        if int(am.get("count", 0) or 0) >= self._auto_order_daily_max():
+        count = int(am.get('count') or 0) if am.get('day') == _today() else 0
+        if count >= self._auto_order_daily_max():
             return True
         if now - float(am.get("last_at", 0.0) or 0.0) < 30 * 60.0:
             return True
@@ -7643,17 +8137,13 @@ class FishLife(Star):
         if not self._auto_order_enabled():
             return False
         now = time.time() if now is None else float(now)
-        if self._satiety_now(s) > self._auto_order_below():
+        if self._satiety_now(s) >= self._auto_order_below():
             return False
         if self._auto_order_busy(s, now):
             return False
         menu = self._auto_order_menu(s)
         if not menu:
             return False
-        day = _today()
-        am = s.get("auto_order") if isinstance(s.get("auto_order"), dict) else {}
-        if str(am.get("day") or "") != day:
-            am = {"day": day, "count": 0, "last_at": 0.0}
         umo = self._owner_umo_guess()
         try:
             sys_prompt = await self._auto_life_persona(umo)
@@ -7694,6 +8184,14 @@ class FishLife(Star):
             # 模型没给/给的不在买得起的菜单里：按当前饿的程度自己挑一份能买的，
             # 不卡饭点，也不让“没有模型”把她饿着。
             chosen = random.choice(menu)
+        # 等模型时可能已有人送餐、点单或更改余额。最后一次检查到扣款之间不再 await。
+        s = self.state
+        self._tick(s)
+        if not self._auto_order_enabled() or self._auto_order_busy(s) or self._satiety_now(s) >= self._auto_order_below():
+            return False
+        am = s.get('auto_order') or {}
+        if am.get('day') != _today():
+            am = {'day': _today(), 'count': 0}
         order = self._place_auto_order(s, chosen["name"])
         if order is None:
             return False
@@ -7765,6 +8263,14 @@ class FishLife(Star):
             owner_line = f"{_title}刚才还在跟你说话（{str(s.get('last_talk_text') or '')[:60]}）。\n"
         else:
             owner_line = f"{_title}这会儿没来找你。\n"
+        work_hint = ''
+        if s.get('work_enabled', True) and s.get('work_auto', True) and not self._work_sleeping():
+            view = self.work_status()
+            allowed = [f"{x['id']}={x['place']} {x['rate']}币/小时，最多{x['max_minutes']}分钟" for x in view['positions']
+                       if x['open'] and x['max_minutes'] >= 10 and not self._work_refused(s, x['id'])]
+            if allowed:
+                work_hint = (f"你有 {s['coins']} 币。也可以去打工：" + '；'.join(allowed)
+                             + '。想去才返回 {"job":"地点编号","minutes":60}，可自选10～240分钟，其他字段留空；不想去就按普通活动格式返回。路上不计薪，下班自动发币。\n')
         prompt = (
             f"这是你自己的时间：你住在家里，是和{_title}一起生活的真人；现在是家里的对话，不是群聊。"
             f"{_title}有没有在跟你说话，你都可以按自己的节奏过日子；"
@@ -7777,8 +8283,8 @@ class FishLife(Star):
             f"{_comfort_feel(self._comfort_now(s))}，体重 {self._weight_now(s):.1f} 公斤。\n"
             f"{self._today_food_context(s, now)}\n"
             "手札里写到吃东西时，只能写这一行里今天实际吃过的；没有记录的食物不要写成自己吃了，也不要照抄最近手札里的食物。\n"
-            "吃饭/喝东西不算独处活动：不要选“吃/喝”当 activity，也别在独处手札里写自己吃了什么；"
-            "真正吃喝由吃饭流程记录（拿到手才吃）。\n"
+            "独处时想吃/喝也可以：想吃就自己点外卖，等送到自己吃；"
+            "不要用 activity 假装已经吃过，也不要在手札里编没吃过的食物。\n"
             f"你自己想做的事：{self._wish_summary(s, 'wishes')}\n"
             f"你不想做/拒绝过的事（不要做）：{self._wish_summary(s, 'refusals')}\n"
             "优先挑你自己想做的事；只做你想做/愿意做的；不喜欢、不想做的可以拒绝，"
@@ -7792,6 +8298,7 @@ class FishLife(Star):
             f"开头那句才有写{_title}现在有没有在跟你说话；写今天的新手札按现在写，不要照抄旧手札。\n"
             f"你自己决定接下来的 10～60 分钟想做什么——看书、听歌、画画、写作业、复习、运动、"
             f"整理房间、养花、玩玩具、写手札、发呆、休息，或者和{_title}/等{_title}/想{_title}，或任何别的你想做的。\n"
+            f"{work_hint}"
             "如果正好做上面某条日程，把它的编号填进 plan_id；没有就留空。\n"
             f"只回一个 JSON，不要解释，不要对{_title}说话：\n"
             '{"activity":"做的事，不超过16字","minutes":20,"mood":"心情，不超过6字",'
@@ -7811,6 +8318,21 @@ class FishLife(Star):
             logger.warning("[fishlife] 独处时间返回不是 JSON：%s", str(raw or "")[:120])
             return False
         activity = str(obj.get("activity") or "").strip()[:20]
+        target = str(obj.get('job') or '').strip()
+        if target or is_work_text(activity):
+            if not work_hint or not self._auto_life_enabled():
+                return False
+            if re.search(r'不想|不去|不愿|不打工|不上班|拒绝|不接|先不', activity):
+                return False
+            res = self.work_action('start', place=target or activity, minutes=obj.get('minutes', 60), source='auto')
+            if not res['ok']:
+                return False
+            al = s.get('auto_life') or {}
+            count = int(al.get('count', 0)) if al.get('day') == _today() else 0
+            al.update(day=_today(), count=count+1, last_at=time.time(), last_activity='去打工', last_plan='')
+            s['auto_life'] = al
+            self._persist_state()
+            return True
         journal = str(obj.get("journal") or "").strip()[:500]
         mood = str(obj.get("mood") or "").strip()[:12]
         _bad_food = self._journal_food_claim_invalid(s, journal)
@@ -7845,6 +8367,8 @@ class FishLife(Star):
                     break
         if resumed is not None:
             activity = str(resumed.get("what") or activity)[:20]
+            if is_work_text(activity):
+                return False
             resume_attempts = int(resumed.get("attempts", 0) or 0)
             resume_frustration = self._frustration_now(resumed, time.time())
         elif drop_id:
@@ -7853,8 +8377,15 @@ class FishLife(Star):
             logger.info("[fishlife] 独处时间：恢复项「%s」已拒绝，这次不做", activity[:20])
             return False
         if self._looks_like_eating_activity(activity):
-            logger.info("[fishlife] 独处时间：吃喝不算独处活动，这次跳过：%s", activity[:20])
-            return False
+            # 真想吃/喝就触发真实的自动点单，不把“吃面”写成普通正在做；
+            # 不饿或已有订单/买不起时，改成普通独处活动，不写假吃。
+            try:
+                if await self._maybe_auto_order(s, time.time()):
+                    logger.info("[fishlife] 独处时间：想吃东西，已自助点单：%s", activity[:20])
+                    return True
+            except Exception as exc:
+                logger.info(f"[fishlife] 独处时间：尝试自动点单失败: {exc!r}")
+            activity = "自己的事"
         pid = str(obj.get("plan_id") or "").strip()
         if resumed is not None and resumed.get("plan_id"):
             pid = str(resumed.get("plan_id"))
@@ -7977,6 +8508,10 @@ class FishLife(Star):
             await asyncio.sleep(60)
 
     async def terminate(self) -> None:
+        timer = getattr(self, '_work_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self._work_timer = None
         task = getattr(self, "_auto_life_task", None)
         if task is not None and not task.done():
             task.cancel()
