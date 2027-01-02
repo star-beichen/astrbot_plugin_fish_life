@@ -745,6 +745,12 @@ button { cursor: pointer; }
 .meal-empty { margin: 4px 0; color: var(--muted); font-size: 13px; }
 .journal-list { display: grid; gap: 10px; }
 .journal-row { padding: 11px 13px; background: var(--surface-2); border-radius: 14px; }
+.journal-row__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.journal-row__head .journal-row__meta { margin-bottom: 0; }
+.journal-copy { flex: 0 0 auto; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.journal-copy:active { transform: translateY(1px); }
+.journal-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.journal-tools .btn { min-height: 30px; padding: 0 10px; font-size: 11.5px; }
 .journal-row__meta { color: var(--muted); font-size: 11.5px; margin-bottom: 5px; }
 .journal-row__text { font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
 .journal-row--done .journal-row__text { color: var(--muted); text-decoration: line-through; }
@@ -1474,6 +1480,7 @@ body {
     }
     .weather-bar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       margin: 0 0 10px;
@@ -1485,6 +1492,19 @@ body {
       font-size: 12px;
     }
     .weather-bar strong { color: var(--ink); font-size: 13.5px; }
+    .weather-bar .weather-refresh {
+      margin-left: auto;
+      padding: 2px 9px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .weather-bar .weather-refresh:active { transform: translateY(1px); }
     .festival-bar {
       margin: 0 0 10px;
       padding: 9px 12px;
@@ -1518,7 +1538,197 @@ body {
     }
     .playing__head strong { font-size: 15px; }
     .playing__meta { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; }
-    </style>
+
+/* ---------------- 小鱼打工 ---------------- */
+.wallet .wallet__actions { align-items: center; flex-wrap: wrap; }
+.work-wallet { color: var(--glass-muted); font-size: 12px; }
+.work-entry.is-working::after {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 0 3px rgb(255 255 255 / 22%);
+}
+#workDialog {
+  --pad: clamp(13px, 4vw, 22px);
+  width: min(550px, calc(100vw - 20px)); max-width: none; overflow: hidden;
+  color: var(--glass-ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  background: linear-gradient(145deg, var(--accent-soft), transparent 32%), var(--glass-strong) !important;
+}
+.work[open] { display: flex; flex-direction: column; }
+.work [hidden] { display: none !important; }
+.work :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.work__head, .work__foot { flex: none; padding: 14px var(--pad); }
+.work__head { align-items: center; gap: 10px; margin: 0; border-bottom: 1px solid var(--line); }
+.work__head h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 20px; }
+.work__head .icon-btn { flex: none; width: 38px; height: 38px; color: var(--glass-muted); background: var(--surface); border-radius: 50%; }
+.work__today { margin-left: auto; text-align: right; font-size: 11px; color: var(--glass-muted); }
+.work__today strong { display: block; color: var(--accent); font-size: 18px; line-height: 1.25; }
+.work__body { min-height: 0; padding: 12px var(--pad) 16px; overflow-y: auto; overscroll-behavior: contain; }
+.work__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.work h3 { margin: 0; font-size: 14px; }
+.work__caption { color: var(--glass-muted); font-size: 12px; line-height: 1.5; }
+.work p.work__caption { margin: 7px 0 0; }
+.work__section { margin-top: 15px; }
+.work__shift, .work__settings { padding: 4px 13px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.work__shift { margin-bottom: 12px; padding: 14px; background: linear-gradient(125deg, var(--accent-soft), var(--surface)); }
+.work__shift h3 { font-size: 16px; }
+.work__shift strong { font-size: 13px; color: var(--accent); }
+.work__shift .detail__bar { margin: 12px 0 7px; background: var(--line); }
+.work-switch {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 0;
+  text-align: left; background: none; border: 0; font-size: 13.5px;
+}
+.work-switch + .work-switch { border-top: 1px solid var(--line); }
+.work-switch .work__caption { display: block; margin-top: 2px; }
+.work-switch i {
+  flex: none; width: 42px; height: 25px; margin-left: auto; padding: 3px;
+  background: rgb(120 130 135 / 50%); border-radius: 99px; transition: background .18s;
+}
+.work-switch i::after {
+  content: ""; display: block; width: 19px; height: 19px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 20%); transition: transform .18s;
+}
+.work-switch[aria-checked="true"] i { background: var(--accent); }
+.work-switch[aria-checked="true"] i::after { transform: translateX(17px); }
+.work__jobs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.work-job, .work-time {
+  position: relative; min-width: 0; padding: 9px 10px; font-size: 13px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+}
+.work-job b { display: block; padding-right: 13px; font-size: 13.5px; }
+.work-job small { display: block; margin: 3px 0; color: var(--glass-muted); font-size: 11.5px; }
+.work-job span { color: var(--accent); font-weight: 600; font-size: 12px; }
+.work-job[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.work-job[aria-pressed="true"]::after { content: "✓"; position: absolute; top: 8px; right: 8px; color: var(--accent); font-weight: 800; }
+.work-job:disabled span { color: var(--glass-muted); }
+.work button:disabled, .work input:disabled { cursor: default; opacity: .62; }
+.work__duration { justify-content: flex-start; flex-wrap: wrap; font-size: 13px; }
+.work__duration label { margin-left: auto; }
+#workMinutes {
+  width: 64px; height: 36px; padding: 0 5px; text-align: center; font-weight: 600; font-size: 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; color: var(--accent);
+}
+#workMinutes:invalid { border-color: var(--danger); color: var(--danger); }
+.work__times { display: flex; gap: 5px; margin-top: 7px; }
+.work-time { flex: 1; min-height: 40px; padding: 0 2px; text-align: center; font-size: 12px; border-radius: 11px; }
+.work-time[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); font-weight: 700; }
+.work .ledger-row__meta { color: var(--glass-muted); font-size: 11.5px; }
+.work__foot {
+  border-top: 1px solid var(--line); background: var(--surface); padding-bottom: max(14px, env(safe-area-inset-bottom));
+  max-height: 45vh; max-height: 45dvh; overflow-y: auto;
+}
+.work__foot .btn { min-height: 42px; }
+.work__feedback { margin: 0 0 9px; color: var(--accent); font-size: 13px; }
+.work__feedback.is-error { color: var(--danger); }
+.work__summary { display: flex; flex-direction: column; min-width: 0; }
+.work__summary strong { font-size: 17px; color: var(--accent); }
+.work__confirm p { margin: 0 0 10px; font-size: 13px; }
+.work__confirm .btn { flex: 1; }
+@media (hover: hover) {
+  .work-job:hover:not(:disabled), .work-time:hover:not(:disabled) { border-color: var(--accent); }
+}
+@media (max-width: 630px) {
+  .hero { flex-direction: column; gap: 14px; }
+  .hero__side { align-self: stretch; }
+  .hero__actions { flex-wrap: wrap; }
+}
+@media (max-width: 510px) {
+  .work__jobs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .work-job { padding: 8px; }
+  .work__settings { padding: 1px 11px; }
+  .work__head, .work__foot { padding-top: 10px; }
+  .work__head h2 { font-size: 18px; }
+  .work__head .source { font-size: 10.5px; }
+  .work__duration { gap: 4px; }
+}
+@media (max-height: 500px) {
+  .work__head, .work__foot { padding-block: 7px; }
+  .work__head .eyebrow { display: none; }
+}
+    
+/* ---------------- 小鱼世界公告 ---------------- */
+.world-ad {
+  position: relative;
+  margin-top: 16px;
+  padding: 14px 16px 12px;
+  background:
+    radial-gradient(520px 180px at 100% 0%, rgb(185 130 47 / 14%), transparent 70%),
+    var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.world-ad__x {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  font-size: 18px;
+  line-height: 1;
+}
+.world-ad__x:hover { color: var(--ink); background: var(--surface); border-color: var(--line); }
+.world-ad__tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 2px 8px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.world-ad__title {
+  display: inline;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.5;
+}
+.world-ad__body {
+  margin: 8px 0 6px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+.world-ad__body strong { color: var(--accent); font-size: 14px; }
+.world-ad__notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 3px 10px;
+  color: var(--gold);
+  background: var(--gold-soft);
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.world-ad__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+}
+.world-ad__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.world-ad [hidden] { display: none !important; }
+</style>
   </head>
   <body>
     <div id="bgLayer" class="bg-layer" aria-hidden="true"></div>
@@ -1560,11 +1770,36 @@ body {
             <button id="themeBtn" class="btn btn--ghost btn--sm" type="button">配色</button>
           </div>
           <div class="hero__actions hero__actions--sub">
+            <button id="workBtn" class="btn btn--primary btn--sm work-entry" type="button" aria-haspopup="dialog" aria-controls="workDialog">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="2.5" y="7" width="19" height="14" rx="3"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12q9 4 18 0M12 12v4"/>
+              </svg>打工
+            </button>
             <button id="todayMealsBtn" class="btn btn--ghost btn--sm" type="button">今天吃了什么</button>
             <button id="bgBtn" class="btn btn--ghost btn--sm" type="button">背景</button>
           </div>
         </div>
       </header>
+
+      <section id="worldAd" class="world-ad" aria-label="小鱼世界公告" hidden>
+        <button id="worldAdX" class="world-ad__x" type="button" aria-label="关闭公告" aria-expanded="false" aria-controls="worldAdConfirm">×</button>
+        <div>
+          <span class="world-ad__tag">新世界</span>
+          <h3 class="world-ad__title">小鱼世界·正式启用</h3>
+        </div>
+        <p class="world-ad__body">小鱼可以走出小屋了：去城市里逛街、进商店、看随机的天气。想用的可以加群聊<strong>151268277</strong>获取安装说明。</p>
+        <p class="world-ad__notice">重点：暂时不可联机</p>
+        <div class="world-ad__actions">
+          <button id="worldAdCopy" class="btn btn--primary btn--sm" type="button">复制群号</button>
+          <span style="font-size:12px;color:var(--muted)">目前为单人本地版，先自己在城里逛</span>
+        </div>
+        <div id="worldAdConfirm" class="world-ad__confirm" hidden>
+          <span>关闭后：</span>
+          <button id="worldAdToday" class="btn btn--ghost btn--sm" type="button">今天不弹出</button>
+          <button id="worldAdNever" class="btn btn--ghost btn--sm" type="button">永久不弹出</button>
+          <button id="worldAdCancel" class="btn btn--ghost btn--sm" type="button">先留着</button>
+        </div>
+      </section>
 
       <div id="banner" class="banner" hidden></div>
       <div id="weatherBar" class="weather-bar"></div>
@@ -1649,14 +1884,17 @@ body {
               <i class="split__gift" id="splitGift"></i>
             </div>
             <div class="split__legend">
-              <span><i class="dot dot--self"></i>她自己赚的 <b id="selfCoins">0</b></span>
+              <span><i class="dot dot--self"></i>自己赚的/零花 <b id="selfCoins">0</b></span>
               <span><i class="dot dot--gift"></i>我给的 <b id="giftCoins">0</b></span>
             </div>
           </div>
 
           <div class="wallet__actions">
             <button id="giftBtn2" class="btn btn--primary btn--sm" type="button">给小鱼钱</button>
+            <button id="workBtn2" class="btn btn--ghost btn--sm work-entry" type="button" aria-haspopup="dialog" aria-controls="workDialog">打工</button>
+            <span class="work-wallet" id="workWallet"></span>
           </div>
+          <p class="hunger-hint" id="allowanceHint">每日零花会算进小鱼余额。</p>
         </article>
 
         <article class="panel day">
@@ -1862,19 +2100,40 @@ body {
         <section class="grid">
           <article class="panel">
             <header class="panel__head">
-              <h2>日程</h2>
-              <span id="planHint">她自己排的</span>
+              <h2>今天想做的事</h2>
+              <span id="planHint">她自己定，不卡时间</span>
             </header>
             <div id="planList" class="journal-list"></div>
             <p id="planEmpty" class="empty-text" hidden>还没有安排。</p>
           </article>
           <article class="panel">
-            <header class="panel__head">
+            <header class="panel__head panel__head--wrap">
               <h2>生活手札</h2>
               <span id="journalHint">她自己写的</span>
+              <div class="journal-tools">
+                <button id="journalCopyAll" class="btn btn--ghost btn--sm" type="button" title="一次复制全部手札">复制全部</button>
+                <button id="journalExport" class="btn btn--ghost btn--sm" type="button" title="下载全部手札 txt；没反应就用每条旁边的复制">导出全部</button>
+                <button id="journalMore" class="btn btn--ghost btn--sm" type="button" hidden>显示全部</button>
+              </div>
             </header>
             <div id="journalList" class="journal-list"></div>
             <p id="journalEmpty" class="empty-text" hidden>还没写手札。</p>
+          </article>
+          <article class="panel">
+            <header class="panel__head">
+              <h2>没做完的事</h2>
+              <span id="unfinishedHint">放着，想起来再接着做</span>
+            </header>
+            <div id="unfinishedList" class="journal-list"></div>
+            <p id="unfinishedEmpty" class="empty-text" hidden>没有放到一半的事。</p>
+          </article>
+          <article class="panel">
+            <header class="panel__head">
+              <h2>她的意愿</h2>
+              <span id="wishHint">想做的事 / 不想做的事</span>
+            </header>
+            <div id="wishList" class="journal-list"></div>
+            <p id="wishEmpty" class="empty-text" hidden>现在没有特别想做的事，也没有拒绝的事。</p>
           </article>
         </section>
       </div>
@@ -1955,6 +2214,70 @@ body {
         <span id="footStatus"></span>
       </footer>
     </div>
+
+    <dialog id="workDialog" class="dialog work" aria-labelledby="workTitle">
+      <header class="dialog__head work__head">
+        <div>
+          <p class="eyebrow">FISH · WORK</p>
+          <h2><span id="workTitle">小鱼打工</span><span id="workStatus" class="source source--self"></span></h2>
+        </div>
+        <div class="work__today">今日已发<strong id="workToday">—</strong></div>
+        <button class="icon-btn" type="button" data-close="workDialog" aria-label="关闭打工窗口" autofocus>
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="work__body" id="workBody" hidden>
+        <section id="workShift" class="work__shift" hidden>
+          <div class="work__row"><h3 id="workShiftName"></h3><strong id="workLeft"></strong></div>
+          <p class="work__caption" id="workShiftMeta"></p>
+          <div class="detail__bar" id="workProgress" role="progressbar" aria-label="上班进度" aria-valuemin="0" aria-valuemax="100"><i id="workFill"></i></div>
+          <p class="work__caption" id="workShiftDetail"></p>
+          <p class="work__caption" id="workShiftHint"></p>
+        </section>
+        <div class="work__settings">
+          <button class="work-switch" id="workEnabled" type="button" role="switch" aria-checked="false" aria-labelledby="workEnabledLabel" aria-describedby="workEnabledHint">
+            <span><b id="workEnabledLabel">允许打工</b><span class="work__caption" id="workEnabledHint">关闭会取消预约，不影响已开工的班次。</span></span><i aria-hidden="true"></i>
+          </button>
+          <button class="work-switch" id="workAuto" type="button" role="switch" aria-checked="false" aria-labelledby="workAutoLabel" aria-describedby="workAutoHint">
+            <span><b id="workAutoLabel">独处时自主打工</b><span class="work__caption" id="workAutoHint"></span></span><i aria-hidden="true"></i>
+          </button>
+        </div>
+        <section class="work__section" id="workPick">
+          <div class="work__row"><h3>选岗位</h3><span id="workOpenCount" class="work__caption"></span></div>
+          <div class="work__jobs" id="workJobs" role="group" aria-label="岗位与营业时段"></div>
+          <p id="workRole" class="work__caption"></p>
+          <div id="workSchedule" class="work__section">
+            <div class="work__row work__duration">
+              <h3>工作时长</h3><span class="work__caption" id="workLimit"></span>
+              <label><input id="workMinutes" aria-label="工作时长（分钟）" type="number" min="10" max="240" step="1" value="60" inputmode="numeric" required /> 分钟</label>
+            </div>
+            <div class="work__times" id="workTimes" role="group" aria-label="快捷选择工作时长"></div>
+            <p class="work__caption">连接时，异地会自动步行到店，到店才计时。工资按实际工时折算，不足 1 币的零头舍去。</p>
+          </div>
+        </section>
+        <section class="work__section">
+          <h3>最近工资</h3>
+          <div id="workHistory"></div>
+        </section>
+      </div>
+      <footer class="work__foot">
+        <p class="work__feedback" id="workFeedback" role="status" aria-live="polite" hidden></p>
+        <div class="work__row" id="workActions">
+          <div class="work__summary"><span class="work__caption" id="workSummary"></span><strong id="workIncome"></strong></div>
+          <button class="btn btn--primary" type="button" id="workStart" hidden>去上班</button>
+          <button class="btn btn--ghost" type="button" id="workCancel" hidden>取消预约</button>
+          <button class="btn btn--ghost" type="button" id="workStop" hidden>提前下班</button>
+          <button class="btn btn--ghost" type="button" id="workRefresh" hidden>刷新</button>
+        </div>
+        <div class="work__confirm" id="workConfirm" hidden>
+          <p role="alert" id="workConfirmText"></p>
+          <div class="work__row">
+            <button class="btn btn--ghost" type="button" id="workContinue">继续上班</button>
+            <button class="btn btn--primary" type="button" id="workConfirmStop">确认下班</button>
+          </div>
+        </div>
+      </footer>
+    </dialog>
 
     <dialog id="boughtDialog" class="dialog">
       <form method="dialog">
@@ -2203,12 +2526,21 @@ const state = {
   ctxDark: false,
   glass: "normal",
   glassTransparency: 42,
+  journalAll: null,
+  adConfirm: false,
 };
 
 const $ = (id) => document.getElementById(id);
 
 const els = {
   banner: $("banner"),
+  worldAd: $("worldAd"),
+  worldAdX: $("worldAdX"),
+  worldAdConfirm: $("worldAdConfirm"),
+  worldAdToday: $("worldAdToday"),
+  worldAdNever: $("worldAdNever"),
+  worldAdCancel: $("worldAdCancel"),
+  worldAdCopy: $("worldAdCopy"),
   festivalBar: $("festivalBar"),
   festivalPanel: $("festivalPanel"),
   festivalTitle: $("festivalTitle"),
@@ -2261,6 +2593,14 @@ const els = {
   journalList: $("journalList"),
   journalEmpty: $("journalEmpty"),
   journalHint: $("journalHint"),
+  journalCopyAll: $("journalCopyAll"),
+  journalExport: $("journalExport"),
+  journalMore: $("journalMore"),
+  unfinishedHint: $("unfinishedHint"),
+  unfinishedList: $("unfinishedList"),
+  unfinishedEmpty: $("unfinishedEmpty"),
+  wishList: $("wishList"),
+  wishEmpty: $("wishEmpty"),
   pageSport: $("pageSport"),
   weightRing: $("weightRing"),
   weightNow: $("weightNow"),
@@ -2280,6 +2620,7 @@ const els = {
   giftCoins: $("giftCoins"),
   splitSelf: $("splitSelf"),
   splitGift: $("splitGift"),
+  allowanceHint: $("allowanceHint"),
   hungerRing: $("hungerRing"),
   hungerValue: $("hungerValue"),
   todayLabel: $("todayLabel"),
@@ -2341,6 +2682,10 @@ const els = {
   setWalletBtn2: $("setWalletBtn2"),
   giftBtn: $("giftBtn"),
   giftBtn2: $("giftBtn2"),
+  workBtn: $("workBtn"),
+  workBtn2: $("workBtn2"),
+  workDialog: $("workDialog"),
+  workMinutes: $("workMinutes"),
   themeBtn: $("themeBtn"),
   paletteDialog: $("paletteDialog"),
   paletteGrid: $("paletteGrid"),
@@ -2387,6 +2732,97 @@ function fmtDate(ts) {
   return `${head} ${String(d.getHours()).padStart(2, "0")}:${String(
     d.getMinutes()
   ).padStart(2, "0")}`;
+}
+
+async function copyText(text, okMsg) {
+  const msg = String(text || "");
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(msg);
+      toast(okMsg || "已复制");
+      return;
+    }
+  } catch (_) {}
+  const ta = document.createElement("textarea");
+  ta.value = msg;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  ta.remove();
+  toast(ok ? (okMsg || "已复制") : "复制失败，长按文字手动复制");
+}
+
+function journalText(rows) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = (ts) => {
+    const d = new Date(Number(ts) * 1000);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  return (rows || []).map((x) => (
+    `${stamp(x.at)}` +
+    (x.activity ? ` · ${x.activity}` : "") +
+    (x.mood ? ` · ${x.mood}` : "") +
+    `\n${x.text || ""}`
+  )).join("\n\n");
+}
+
+async function fetchAllJournals() {
+  try {
+    const data = await bridge.apiGet("journal_all");
+    if (data && data.ok === false) throw new Error(data.message || "读取手札失败");
+    const rows = Array.isArray(data?.journal) ? data.journal : [];
+    return rows;
+  } catch (_) {
+    return state.journalAll || (state.data && state.data.journal) || [];
+  }
+}
+
+async function copyAllJournals() {
+  const rows = (await fetchAllJournals()).slice().reverse();
+  if (!rows.length) { toast("还没有手札"); return; }
+  await copyText(journalText(rows), `已复制全部 ${rows.length} 条手札`);
+}
+
+async function exportJournals() {
+  const rows = (await fetchAllJournals()).slice().reverse();
+  if (!rows.length) { toast("还没有手札"); return; }
+  const text = journalText(rows);
+  try {
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    const pad = (n) => String(n).padStart(2, "0");
+    const d = new Date();
+    const name = `小鱼手札-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.txt`;
+    a.href = url;
+    a.download = name;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast("已生成手札文件；没看到文件就点每条旁边的复制");
+  } catch (_) {
+    copyText(text, "已复制全部手札，可以粘贴到备忘录");
+  }
+}
+
+async function toggleJournalAll() {
+  if (state.journalAll) {
+    state.journalAll = null;
+    render();
+    return;
+  }
+  const rows = await fetchAllJournals();
+  if (!rows.length) { toast("还没有手札"); return; }
+  state.journalAll = rows;
+  render();
+  toast(`已显示全部 ${rows.length} 条手札`);
 }
 
 function toast(message) {
@@ -2651,16 +3087,57 @@ function applyTheme(ctx) {
 
 /* ------------------------------------------------------------------ 数据 */
 
-async function load() {
+// 岗位选择、输入框和二次确认独立于每次概览，不能用新快照重置它们。
+const workUI = {
+  place: null, confirmId: null, busy: "", notice: "", failed: false, stale: "",
+  lastShift: "", clockFor: null, endTime: 0,
+};
+let overviewRequest = null;
+
+async function withTimeout(request) {
+  let timer;
   try {
-    const data = await bridge.apiGet("overview");
-    if (data && data.ok === false) throw new Error(data.message || "读取失败");
-    setData(data?.state || null);
-  } catch (err) {
-    state.error = errText(err);
+    return await Promise.race([request, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("连接超时，请刷新核对状态。")), 20000);
+    })]);
   } finally {
-    state.loading = false;
-    render();
+    clearTimeout(timer);
+  }
+}
+
+async function load(silent = false) {
+  if (overviewRequest || workUI.busy) return;
+  const request = overviewRequest = {};
+  const before = state.data;
+  if (!silent) state.loading = true;
+  if (!silent || workUI.stale || !workData()) renderWork();
+  try {
+    const data = await withTimeout(bridge.apiGet("overview"));
+    if (request !== overviewRequest || before !== state.data) return;
+    if (data?.ok === false || !data?.state) throw new Error(data?.message || "暂时读不到生活数据。");
+    const recovered = !!workUI.stale;
+    workUI.stale = "";
+    if (!silent || state.error) {
+      setData(data.state);
+    } else if (JSON.stringify(data.state) !== JSON.stringify(before)) {
+      state.data = data.state;
+      render();
+    } else if (recovered) {
+      renderWork();
+    }
+  } catch (err) {
+    if (request !== overviewRequest || before !== state.data) return;
+    workUI.stale = errText(err);
+    if (!silent) state.error = workUI.stale;
+    else renderWork();
+  } finally {
+    if (request === overviewRequest) {
+      overviewRequest = null;
+      if (!silent) {
+        state.loading = false;
+        render();
+      } else if (workUI.stale || !workData()) renderWork();
+    }
   }
 }
 
@@ -2692,7 +3169,7 @@ function applyState(payload) {
 
 async function post(path, body) {
   const data = await bridge.apiPost(path, body);
-  if (data && data.ok === false) throw new Error(data.message || "操作失败");
+  if (data?.ok === false) throw Object.assign(new Error(data.message || "操作失败"), { state: data.state });
   return data;
 }
 
@@ -2700,6 +3177,7 @@ async function post(path, body) {
 
 function render() {
   const d = state.data;
+  renderWork();
   if (state.error) {
     els.banner.hidden = false;
     els.banner.textContent = state.error;
@@ -2713,6 +3191,7 @@ function render() {
   renderStats(d);
   renderWorkout(d);
   renderNote(d);
+  renderWish(d);
   renderWallets(d);
   renderToday(d);
   renderTodayMeals(d);
@@ -2730,8 +3209,74 @@ function render() {
   renderWeather(d);
   renderFestival(d);
   renderBanner(d);
+  renderWorldAd(d);
   if (els.orderDialog?.open && state.detailKey) renderOrderDetail();
   els.footStatus.textContent = "10 秒自动刷新 · 外卖送到要她去拿，吃也要花时间";
+}
+
+
+/* ---------------- 小鱼世界公告 ---------------- */
+
+function todayStr() {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+}
+
+function worldAdDismissed(d) {
+  const a = d?.world_ad || {};
+  if (a.mode === "never") return true;
+  if (a.mode === "today" && a.date === todayStr()) return true;
+  return false;
+}
+
+function renderWorldAd(d) {
+  if (!els.worldAd) return;
+  const hide = !d || worldAdDismissed(d);
+  els.worldAd.hidden = hide;
+  if (hide) {
+    state.adConfirm = false;
+    if (els.worldAdConfirm) els.worldAdConfirm.hidden = true;
+  } else if (els.worldAdConfirm) {
+    els.worldAdConfirm.hidden = !state.adConfirm;
+    els.worldAdX?.setAttribute("aria-expanded", state.adConfirm ? "true" : "false");
+  }
+}
+
+async function dismissWorldAd(mode) {
+  try {
+    const data = await post("world_ad", { mode });
+    applyState(data.state);
+    toast(mode === "never" ? "以后不再弹出这条公告" : "今天先不弹了");
+  } catch (err) {
+    toast(errText(err));
+  }
+}
+
+async function copyGroup() {
+  const text = "151268277";
+  const done = () => {
+    if (!els.worldAdCopy) return;
+    els.worldAdCopy.textContent = `已复制：${text}`;
+    clearTimeout(copyGroup._t);
+    copyGroup._t = setTimeout(() => { els.worldAdCopy.textContent = "复制群号"; }, 1800);
+  };
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    done();
+  } catch {
+    toast(`群号：${text}`);
+  }
 }
 
 function renderStats(d) {
@@ -2770,21 +3315,88 @@ function renderNote(d) {
   for (const x of plans) {
     const row = el("div", "journal-row" + (x.done ? " journal-row--done" : ""));
     const when = x.start || x.end ? `${x.start || "?"}–${x.end || "?"} · ` : "";
-    row.append(el("div", "journal-row__meta", `${when}${x.date || ""} · ${x.done ? "做完了" : "还没做"}`));
+    const status = x.done ? "做完了" : (x.missed ? "过了时间" : "还没做");
+    row.append(el("div", "journal-row__meta", `${when}${x.date || ""} · ${status}`));
     row.append(el("div", "journal-row__text", x.text || ""));
     els.planList.append(row);
   }
-  const rows = (d.journal || []).slice().reverse();
+  const visibleRows = state.journalAll || d.journal || [];
+  const rows = visibleRows.slice().reverse();
   els.journalList.replaceChildren();
   els.journalEmpty.hidden = rows.length > 0;
+  if (els.journalCopyAll) els.journalCopyAll.onclick = copyAllJournals;
+  if (els.journalExport) els.journalExport.onclick = exportJournals;
+  if (els.journalMore) {
+    els.journalMore.onclick = toggleJournalAll;
+    if (state.journalAll) {
+      els.journalMore.hidden = false;
+      els.journalMore.textContent = "收起到最近";
+    } else if (Number(d.journal_total || 0) > (d.journal || []).length) {
+      els.journalMore.hidden = false;
+      els.journalMore.textContent = `显示全部 ${Number(d.journal_total)} 条`;
+    } else {
+      els.journalMore.hidden = true;
+    }
+  }
   for (const x of rows) {
     const row = el("div", "journal-row");
-    row.append(el("div", "journal-row__meta",
+    const head = el("div", "journal-row__head");
+    head.append(el("div", "journal-row__meta",
       fmt(x.at) +
       (x.activity ? ` · ${x.activity}` : "") +
       (x.mood ? ` · ${x.mood}` : "")));
+    const copyBtn = el("button", "journal-copy", "复制");
+    copyBtn.type = "button";
+    const copyTextNow = fmt(x.at) + (x.activity ? ` · ${x.activity}` : "") +
+      (x.mood ? ` · ${x.mood}` : "") + "\n" + (x.text || "");
+    copyBtn.addEventListener("click", () => copyText(copyTextNow, "已复制这条手札，可以粘贴保存"));
+    head.append(copyBtn);
+    row.append(head);
     row.append(el("div", "journal-row__text", x.text || ""));
     els.journalList.append(row);
+  }
+  const unfinished = (d.unfinished || []).slice().reverse();
+  const activeDoing = d.doing && d.doing["what"] ? [d.doing] : [];
+  els.unfinishedList.replaceChildren();
+  els.unfinishedEmpty.hidden = (unfinished.length + activeDoing.length) > 0;
+  if (els.unfinishedHint) {
+    els.unfinishedHint.textContent = activeDoing.length ? "正在做" : "放着，想起来再接着做";
+  }
+  for (const x of activeDoing) {
+    const row = el("div", "journal-row");
+    row.append(el("div", "journal-row__meta",
+      `正在做 · 还剩约 ${Number(x.left_min || 0)} 分钟`));
+    row.append(el("div", "journal-row__text", x["what"] || ""));
+    els.unfinishedList.append(row);
+  }
+  for (const x of unfinished) {
+    const row = el("div", "journal-row");
+    row.append(el("div", "journal-row__meta",
+      `试了 ${Number(x.attempts || 0)} 次 · 之前约 ${Number(x.minutes || 0)} 分钟` +
+      (x.frustration_label ? ` · ${x.frustration_label}` : " · 气消了")));
+    row.append(el("div", "journal-row__text", x["what"] || ""));
+    els.unfinishedList.append(row);
+  }
+}
+
+function renderWish(d) {
+  const wishes = (d.wishes || []).slice().reverse();
+  const refusals = (d.refusals || []).slice().reverse();
+  els.wishList.replaceChildren();
+  els.wishEmpty.hidden = (wishes.length + refusals.length) > 0;
+  for (const x of wishes) {
+    const row = el("div", "journal-row");
+    row.append(el("div", "journal-row__meta",
+      `想做 · 约 ${Number(x.minutes || 20)} 分钟`));
+    row.append(el("div", "journal-row__text", x["what"] || ""));
+    els.wishList.append(row);
+  }
+  for (const x of refusals) {
+    const row = el("div", "journal-row");
+    row.append(el("div", "journal-row__meta",
+      "不想做" + (x.reason ? ` · ${x.reason}` : "")));
+    row.append(el("div", "journal-row__text", x["what"] || ""));
+    els.wishList.append(row);
   }
 }
 
@@ -2818,7 +3430,7 @@ function renderWorkout(d) {
   }
   if (d.doing) {
     els.doingNow.hidden = false;
-    els.doingNow.textContent = `现在在忙：${d.doing.what}（约还剩 ${d.doing.left_min} 分钟）`;
+    els.doingNow.textContent = `现在在忙：${d.doing["what"]}（约还剩 ${d.doing.left_min} 分钟）`;
   } else {
     els.doingNow.hidden = true;
     els.doingNow.textContent = "";
@@ -2834,7 +3446,8 @@ function renderWorkout(d) {
     const hh = dt ? String(dt.getHours()).padStart(2, "0") : "--";
     const mm = dt ? String(dt.getMinutes()).padStart(2, "0") : "--";
     row.append(el("span", "meal-row__time", `${day} ${hh}:${mm}`));
-    row.append(el("span", "meal-row__food", "运动后"));
+    row.append(el("span", "meal-row__food",
+      Number(x.gain || 0) > 0 ? `没运动 · 长胖 ${Number(x.gain).toFixed(2)}kg` : "运动后"));
     row.append(el("span", "meal-row__who", ""));
     row.append(el("span", "meal-row__price", `${Number(x.weight || 0).toFixed(1)} kg`));
     els.weightLogList.append(row);
@@ -2847,12 +3460,341 @@ function renderWallets(d) {
   els.mood.textContent = d.mood || "";
   els.selfCoins.textContent = money(d.fish_self);
   els.giftCoins.textContent = money(d.fish_from_owner);
+  if (els.allowanceHint) {
+    const daily = Number(d.config?.daily_allowance || 0);
+    els.allowanceHint.textContent = daily > 0
+      ? `每日零花 ${money(daily)} 会自动到账，已算进小鱼余额。`
+      : "每日零花已关闭（当前为 0）。";
+  }
 
   const coins = Math.max(1, Number(d.coins || 0));
   const selfPct = Math.max(0, Math.min(100, (Number(d.fish_self) / coins) * 100));
   const giftPct = Math.max(0, Math.min(100, (Number(d.fish_from_owner) / coins) * 100));
   els.splitSelf.style.width = `${d.coins ? selfPct : 0}%`;
   els.splitGift.style.width = `${d.coins ? giftPct : 0}%`;
+}
+
+/* ------------------------------------------------------------------ 打工 */
+
+function hasWorkId(item) {
+  return item?.id != null && item.id !== "";
+}
+
+function workData() {
+  const w = state.data?.work;
+  if ((w?.active && !hasWorkId(w.active)) || (w?.pending && !hasWorkId(w.pending))) return null;
+  return typeof w?.enabled === "boolean" ? w : null;
+}
+
+function workLocked() {
+  return !!(workUI.busy || state.loading || workUI.stale || state.error);
+}
+
+function workPositions(w) {
+  return Array.isArray(w?.positions) ? w.positions.filter(hasWorkId) : [];
+}
+
+function workLimit(p) {
+  if (!p?.open || !(Number(p.rate) > 0)) return 0;
+  return Math.max(0, Math.min(240, Math.floor(Number(p.max_minutes) || 0)));
+}
+
+function workChoice(w) {
+  const job = workPositions(w).find((p) => p.id === workUI.place);
+  const limit = workLimit(job);
+  const minutes = Number(els.workMinutes.value);
+  const valid = Number.isInteger(minutes) && minutes >= 10 && minutes <= limit;
+  return { job, limit, minutes, valid };
+}
+
+function pickWorkJob(job) {
+  workUI.place = job.id;
+  const limit = workLimit(job);
+  if (Number(els.workMinutes.value) > limit) els.workMinutes.value = String(limit);
+}
+
+function renderWorkJobs(w) {
+  const jobs = workPositions(w);
+  const available = jobs.filter((p) => workLimit(p) >= 10);
+  // 只在初次选岗时给默认值；打烊、限时变化时不悄悄换岗或修改已选工时。
+  if (workUI.place == null && available.length) pickWorkJob(available[0]);
+  $("workOpenCount").textContent = `${available.length} / ${jobs.length} 个可上班`;
+  const grid = $("workJobs");
+  const cards = jobs.map((p) => [p.id, p.icon, p.name, p.hours, p.rate, !!p.open, workLimit(p) >= 10]);
+  const signature = JSON.stringify(cards);
+  if (grid.dataset.jobs !== signature) {
+    grid.dataset.jobs = signature;
+    grid.replaceChildren();
+    jobs.forEach((p) => {
+      const btn = el("button", "work-job");
+      btn.type = "button";
+      const status = !p.open ? " · 休息中" : workLimit(p) < 10 ? " · 即将打烊" : "";
+      btn.append(el("b", "", `${p.icon || "💼"} ${p.name || p.place || "岗位"}`),
+        el("small", "", `${p.hours || "时段待定"}${status}`),
+        el("span", "", `时薪 ${money(p.rate)} 币`));
+      btn.addEventListener("click", () => {
+        const job = workPositions(workData()).find((x) => x.id === p.id);
+        if (workLocked() || workLimit(job) < 10) return;
+        pickWorkJob(job);
+        workUI.notice = "";
+        renderWork();
+      });
+      grid.append(btn);
+    });
+  }
+  grid.querySelectorAll("button").forEach((btn, i) => {
+    btn.disabled = workLocked() || workLimit(jobs[i]) < 10;
+    btn.setAttribute("aria-pressed", String(jobs[i].id === workUI.place));
+  });
+  const { job, limit } = workChoice(w);
+  $("workRole").textContent = !jobs.length ? "暂时没有岗位，稍后再来看吧。"
+    : !available.length ? "现在没有能接班的店，等下个营业时段再来吧。"
+    : limit < 10 ? "这个岗位暂时不能上班了，请重新选一个。"
+    : [job.place, job.role].filter(Boolean).join(" · ");
+  $("workSchedule").hidden = limit < 10;
+  if (limit < 10) return;
+  $("workLimit").textContent = limit < 240 ? `打烊前最多 ${limit} 分` : "10–240 分";
+  els.workMinutes.max = String(limit);
+  els.workMinutes.disabled = workLocked();
+  const times = $("workTimes");
+  const options = [30, 60, 120, 180, 240].filter((n) => n <= limit);
+  if (!options.includes(limit)) options.push(limit);
+  const key = options.join(",");
+  if (times.dataset.options !== key) {
+    times.dataset.options = key;
+    times.replaceChildren();
+    for (const n of options) {
+      const btn = el("button", "work-time", `${n} 分`);
+      btn.type = "button";
+      btn.dataset.minutes = String(n);
+      btn.addEventListener("click", () => {
+        if (workLocked()) return;
+        els.workMinutes.value = String(n);
+        workUI.notice = "";
+        renderWork();
+      });
+      times.append(btn);
+    }
+  }
+  times.querySelectorAll("button").forEach((btn) => {
+    btn.disabled = workLocked();
+    btn.setAttribute("aria-pressed", String(Number(btn.dataset.minutes) === Number(els.workMinutes.value)));
+  });
+}
+
+function workClock(ts) {
+  return Number(ts) > 0 ? fmtDate(ts).slice(-5) : "—";
+}
+
+function updateWorkProgress() {
+  if (!els.workDialog.open) return;
+  const w = workData();
+  const a = w?.active;
+  const now = Date.now() / 1000;
+  if (a) {
+    const total = Math.max(1, Number(a.minutes) * 60 || 1);
+    if (workUI.clockFor !== a) {
+      // 手机时间偏差较大时用服务端剩余分钟倒数。发薪和下班仍以服务端为准。
+      const approx = now + Number(a.left_min) * 60;
+      const end = Number(a.until);
+      workUI.endTime = Number.isFinite(approx) && (!end || Math.abs(approx - end) > 90) ? approx : end;
+      workUI.clockFor = a;
+    }
+    const left = Math.max(0, Math.ceil(workUI.endTime - now));
+    const pct = Math.max(0, Math.min(100, Math.floor((total - left) * 100 / total)));
+    $("workLeft").textContent = left ? `还剩 ${leftText(left)}` : "等待结算";
+    $("workFill").style.width = `${pct}%`;
+    $("workProgress").setAttribute("aria-valuenow", String(pct));
+  } else if (w?.pending) {
+    const left = Math.ceil(Number(w.pending.arrives || 0) - now);
+    $("workLeft").textContent = left > 0 ? `约 ${leftText(left)} 到店` : "等待到店";
+  }
+}
+
+function renderWorkShift(w) {
+  const a = w.active;
+  const shift = a || w.pending;
+  $("workShiftName").textContent = shift.name || shift.place || "本次打工";
+  $("workShiftMeta").textContent = [shift.place, `时薪 ${money(shift.rate)} 币`,
+    a ? `${workClock(a.started)} – ${workClock(a.until)}` : `预计 ${workClock(shift.arrives)} 到店`]
+    .filter(Boolean).join(" · ");
+  $("workProgress").hidden = !a;
+  $("workShiftDetail").textContent = a
+    ? `已工作 ${a.elapsed_min || 0} / ${a.minutes} 分钟 · 做满预计 ${money(a.expected)} 币`
+    : `已预约 ${shift.minutes} 分钟 · 到店后开始计时，路上不计工资。`;
+  $("workShiftHint").textContent = a ? "关闭窗口不会下班，到点自动结算。" : "关闭窗口不会取消预约。";
+  updateWorkProgress();
+}
+
+function renderWorkHistory(w) {
+  const rows = Array.isArray(w.history) ? w.history.filter(Boolean).slice(0, 5) : [];
+  const list = $("workHistory");
+  const key = JSON.stringify(rows);
+  if (list.dataset.history === key) return;
+  list.dataset.history = key;
+  list.replaceChildren();
+  if (!rows.length) list.append(el("p", "work__caption", "还没领过工资。下班后，工资会进小鱼的钱包。"));
+  for (const x of rows) {
+    const row = el("div", "ledger-row");
+    const main = el("div", "ledger-row__main");
+    main.append(el("div", "ledger-row__note", [x.name, x.place].filter(Boolean).join(" · ") || "打工"),
+      el("div", "ledger-row__meta", [fmtDate(x.at), `${x.minutes || 0} 分钟`, x.early && "提前下班"].filter(Boolean).join(" · ")));
+    row.append(main, el("span", "ledger-row__amount ledger-row__amount--in", `+${money(x.amount)} 币`));
+    list.append(row);
+  }
+}
+
+function renderWorkActions(w) {
+  const a = w?.active;
+  const pending = w?.pending;
+  const { job, minutes, limit, valid } = workChoice(w);
+  const issue = workUI.stale || state.error;
+  const locked = workLocked();
+  const confirming = workUI.confirmId != null && workUI.confirmId === a?.id && !issue;
+  $("workActions").hidden = confirming;
+  $("workConfirm").hidden = !confirming;
+  $("workStart").hidden = !w || !!(a || pending || issue);
+  $("workStart").disabled = locked || !valid || !w?.enabled;
+  $("workStop").hidden = !a || !!issue;
+  $("workStop").disabled = locked || !a;
+  $("workCancel").hidden = !pending || !!(a || issue);
+  $("workCancel").disabled = locked || !pending;
+  $("workRefresh").hidden = !!w && !issue;
+  $("workRefresh").disabled = state.loading || !!workUI.busy || !!overviewRequest;
+  if (confirming) {
+    const question = `确定提前下班吗？按实际工时结算，零头舍去。现在约能领 ${money(a.accrued)} 币，做满预计 ${money(a.expected)} 币。`;
+    if ($("workConfirmText").textContent !== question) $("workConfirmText").textContent = question;
+  }
+  const summary = $("workSummary");
+  const income = $("workIncome");
+  income.textContent = "";
+  if (issue || !w) {
+    summary.textContent = state.loading ? "正在同步打工状态…" : w ? "上次同步的状态" : "暂时没有打工数据";
+  } else if (a) {
+    summary.textContent = "现在下班约能领";
+    income.textContent = `${money(a.accrued)} 币`;
+  } else if (pending || valid) {
+    const mins = pending ? pending.minutes : minutes;
+    const rate = pending ? pending.rate : job.rate;
+    summary.textContent = !w.enabled && !pending ? "请先开启「允许打工」" : `${mins} 分钟 · 预计收入`;
+    income.textContent = `${money(Math.floor(Number(rate) * mins / 60))} 币`;
+  } else {
+    summary.textContent = !w.enabled ? "打工已关闭" : limit < 10 ? "暂无可用班次" : `请输入 10–${limit} 的整数分钟`;
+  }
+  const feedback = $("workFeedback");
+  const msg = workUI.busy || issue || workUI.notice || w?.message || "";
+  if (msg !== feedback.textContent) feedback.textContent = msg;
+  feedback.hidden = !msg;
+  feedback.classList.toggle("is-error", !!(issue || (workUI.failed && workUI.notice && !workUI.busy)));
+}
+
+function renderWork() {
+  const w = workData();
+  const shift = w?.active || w?.pending;
+  const status = !w ? "" : w.active ? "上班中" : w.pending ? "上班路上" : w.enabled ? "待上班" : "已关闭";
+  const shiftKey = `${status}:${shift?.id ?? ""}`;
+  if (!workUI.busy && shiftKey !== workUI.lastShift) workUI.notice = "";
+  workUI.lastShift = shiftKey;
+  const today = w ? `${money(w.today)} 币` : "—";
+  $("workWallet").textContent = w ? `${shift ? status + " · " : ""}今日工资 ${today}` : "";
+  for (const btn of [els.workBtn, els.workBtn2]) {
+    btn.classList.toggle("is-working", !!shift);
+    btn.title = shift ? `打工 · ${status}` : "打工";
+  }
+  if (!els.workDialog.open) return;
+  $("workStatus").hidden = !w;
+  $("workStatus").textContent = status;
+  $("workToday").textContent = today;
+  $("workBody").hidden = !w;
+  if (workUI.confirmId !== w?.active?.id) workUI.confirmId = null;
+  if (w) {
+    $("workShift").hidden = !shift;
+    $("workPick").hidden = !!shift;
+    $("workEnabled").setAttribute("aria-checked", String(w.enabled));
+    $("workEnabled").disabled = workLocked();
+    $("workAuto").setAttribute("aria-checked", String(!!w.auto));
+    $("workAuto").disabled = workLocked();
+    $("workAutoHint").textContent = !w.auto_life ? "可以先选好，需开启「独处」才会生效。"
+      : !w.enabled ? "还需打开「允许打工」才会生效。" : "开启后，独处时她可以自己决定要不要去上班。";
+    if (shift) renderWorkShift(w);
+    else renderWorkJobs(w);
+    renderWorkHistory(w);
+  }
+  renderWorkActions(w);
+}
+
+async function submitWork(body) {
+  if (workLocked() || !workData()) return;
+  // 丢弃操作之前发出的慢概览，避免旧快照把已经上班的状态改回去。
+  overviewRequest = null;
+  workUI.busy = { set: "正在保存设置…", start: "正在安排上班…", stop: "正在结算工资…", cancel: "正在取消预约…" }[body.action];
+  workUI.confirmId = null;
+  workUI.failed = false;
+  workUI.notice = "";
+  renderWork();
+  try {
+    const data = await withTimeout(post("work", body));
+    if (data?.ok !== true || typeof data.state?.work?.enabled !== "boolean") {
+      throw new Error(data?.message || "没有收到完整的打工状态，请刷新核对。");
+    }
+    applyState(data.state);
+    workUI.notice = data.message || data.state.work.message || "已更新";
+    if (body.action !== "set") $("workBody").scrollTop = 0;
+  } catch (err) {
+    workUI.failed = true;
+    workUI.notice = errText(err);
+    if (err?.state?.work) applyState(err.state);
+    else workUI.stale = workUI.notice;
+  } finally {
+    workUI.busy = "";
+    renderWork();
+    if (!els.workDialog.open) toast(workUI.notice);
+    if (workUI.stale) load(true); // 只重读概览，不自动重发操作。
+  }
+}
+
+function bindWorkEvents() {
+  [els.workBtn, els.workBtn2].forEach((btn) => btn.addEventListener("click", () => {
+    workUI.confirmId = null;
+    workUI.notice = "";
+    showDialog(els.workDialog);
+    renderWork();
+    $("workBody").scrollTop = 0;
+  }));
+  $("workRefresh").addEventListener("click", () => load());
+  $("workEnabled").addEventListener("click", () => submitWork({ action: "set", enabled: !workData()?.enabled }));
+  $("workAuto").addEventListener("click", () => submitWork({ action: "set", auto: !workData()?.auto }));
+  els.workMinutes.addEventListener("input", () => {
+    workUI.notice = "";
+    renderWork();
+  });
+  $("workStart").addEventListener("click", () => {
+    const w = workData();
+    const { job, minutes, valid } = workChoice(w);
+    if (!w?.enabled || w.active || w.pending || !valid) return;
+    submitWork({ action: "start", place: job.id, minutes });
+  });
+  $("workCancel").addEventListener("click", () => {
+    const id = workData()?.pending?.id;
+    if (id != null) submitWork({ action: "cancel", id });
+  });
+  $("workStop").addEventListener("click", () => {
+    const id = workData()?.active?.id;
+    if (id == null || workLocked()) return;
+    workUI.notice = "";
+    workUI.confirmId = id;
+    renderWork();
+    $("workContinue").focus();
+  });
+  $("workContinue").addEventListener("click", () => {
+    workUI.confirmId = null;
+    renderWork();
+    $("workStop").focus();
+  });
+  $("workConfirmStop").addEventListener("click", () => {
+    const id = workUI.confirmId;
+    if (id != null && id === workData()?.active?.id) submitWork({ action: "stop", id });
+  });
 }
 
 function renderToday(d) {
@@ -3575,8 +4517,40 @@ function renderWeather(d) {
   els.weatherBar.textContent = "";
   els.weatherBar.append(el("span", "", w.icon || "🌤️"));
   els.weatherBar.append(el("strong", "", `${w.month}月${w.day}日 · ${w.season}天`));
-  const liveTag = w.source === "live" ? ` · 实时${w.place ? `（${w.place}）` : ""}` : "";
+  let liveTag = "";
+  if (w.source === "live") {
+    let upd = "";
+    if (w.fetched) {
+      try {
+        upd = " · " + new Date(Number(w.fetched) * 1000).toLocaleTimeString("zh-CN", {
+          hour: "2-digit", minute: "2-digit", hour12: false,
+        }) + " 更新";
+      } catch (_) { upd = ""; }
+    }
+    liveTag = ` · 实时${w.place ? `（${w.place}）` : ""}${upd}`;
+    if (w.live_failed) liveTag += "（这次没拉到）";
+  } else if (w.live_enabled) {
+    liveTag = " · 实时天气暂时没拉到，先显示虚拟天气";
+  }
   els.weatherBar.append(el("span", "", `· ${w.kind} ${w.now}℃（${w.low}～${w.high}℃）${liveTag}`));
+  if (w.live_enabled) {
+    const btn = el("button", "weather-refresh", "刷新");
+    btn.type = "button";
+    btn.title = "马上重新拉一次实时天气";
+    btn.addEventListener("click", refreshWeather);
+    els.weatherBar.append(btn);
+  }
+}
+
+async function refreshWeather() {
+  try {
+    const data = await post("weather_refresh", {});
+    if (data.state) applyState(data.state);
+    render();
+    toast(data.message || "天气已刷新");
+  } catch (err) {
+    toast(errText(err));
+  }
 }
 
 function renderFestival(d) {
@@ -3821,6 +4795,7 @@ async function sendGift(event) {
 function bindEvents() {
   [els.setWalletBtn, els.setWalletBtn2].forEach((b) => b.addEventListener("click", openWallet));
   [els.giftBtn, els.giftBtn2].forEach((b) => b.addEventListener("click", openGift));
+  bindWorkEvents();
 
   els.walletForm.addEventListener("submit", saveWallet);
   els.giftForm.addEventListener("submit", sendGift);
@@ -3833,6 +4808,19 @@ function bindEvents() {
     if (state.data) renderTodayBought(state.data);
     showDialog(els.boughtDialog);
   });
+  els.worldAdX?.addEventListener("click", () => {
+    state.adConfirm = !state.adConfirm;
+    els.worldAdConfirm.hidden = !state.adConfirm;
+    els.worldAdX.setAttribute("aria-expanded", state.adConfirm ? "true" : "false");
+  });
+  els.worldAdCancel?.addEventListener("click", () => {
+    state.adConfirm = false;
+    els.worldAdConfirm.hidden = true;
+    els.worldAdX.setAttribute("aria-expanded", "false");
+  });
+  els.worldAdToday?.addEventListener("click", () => dismissWorldAd("today"));
+  els.worldAdNever?.addEventListener("click", () => dismissWorldAd("never"));
+  els.worldAdCopy?.addEventListener("click", copyGroup);
   els.bgBtn.addEventListener("click", openBg);
   els.bgFile.addEventListener("change", () => {
     const file = els.bgFile.files && els.bgFile.files[0];
@@ -3877,7 +4865,7 @@ function bindEvents() {
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => closeDialog($(btn.dataset.close)));
   });
-  [els.walletDialog, els.giftDialog, els.orderDialog, els.paletteDialog, els.mealDialog, els.boughtDialog, els.bgDialog].forEach((dialog) => {
+  [els.walletDialog, els.giftDialog, els.orderDialog, els.paletteDialog, els.mealDialog, els.boughtDialog, els.bgDialog, els.workDialog].forEach((dialog) => {
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) closeDialog(dialog);
     });
@@ -3955,27 +4943,18 @@ async function boot() {
 
   await load();
 
-  setInterval(async () => {
+  setInterval(() => {
     if (document.hidden) return;
     if (els.walletDialog.open || els.giftDialog.open) return;
-    try {
-      const data = await bridge.apiGet("overview");
-      if (data?.ok === false) return;
-      const before = JSON.stringify(state.data);
-      if (JSON.stringify(data?.state) !== before) {
-        state.data = data.state;
-        render();
-      }
-    } catch {
-      /* 后台刷新失败不打扰 */
-    }
+    load(true);
   }, 10000);
 
-  setInterval(() => { updateOrderProgress(); updateEatingProgress(); }, 1000);
+  setInterval(() => { updateOrderProgress(); updateEatingProgress(); updateWorkProgress(); }, 1000);
 }
 
 boot();
 
     </script>
-  </body>
+  
+</body>
 </html>
